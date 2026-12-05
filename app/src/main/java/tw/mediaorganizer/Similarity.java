@@ -27,4 +27,35 @@ public final class Similarity {
   for(int i=0;i<n;i++)if(visual(a[i],b[i],bits))matches++;
   return matches>=Math.max(3,(int)Math.ceil(n*.6));
  }
+ /** 部分重複的連續區段，單位為取樣畫面索引。 */
+ public static final class Segment {
+  public final int startA,startB,length;
+  public Segment(int a,int b,int n){startA=a;startB=b;length=n;}
+ }
+ /**
+  * 在兩支影片的密集取樣畫面中，找最長的連續對應區段（允許中間漏掉單一畫面）。
+  * 對每個位移 d=j-i 沿對角線掃描，因此片頭被剪掉、只共用一段內容都能找到。
+  * @param minFrames 區段至少要有多少張相符畫面才算
+  */
+ public static Segment partial(Signature[] a,Signature[] b,int bits,int minFrames){
+  if(a==null||b==null||minFrames<1||a.length<minFrames||b.length<minFrames)return null;
+  Segment best=null;
+  for(int d=-(b.length-minFrames);d<=a.length-minFrames;d++){
+   int i0=Math.max(0,-d),i1=Math.min(a.length,b.length-d);
+   int start=-1,last=-1,matched=0;
+   for(int i=i0;i<=i1;i++){
+    boolean hit=i<i1&&quick(a[i],b[i+d],bits);
+    if(hit){if(start<0){start=i;matched=0;}last=i;matched++;}
+    if(start>=0&&(!hit&&i-last>=2||i==i1)){
+     int len=last-start+1;
+     if(matched>=minFrames&&(best==null||matched>best.length))best=new Segment(start,start+d,len);
+     start=-1;
+    }
+   }
+  }
+  return best;
+ }
+ private static boolean quick(Signature x,Signature y,int bits){
+  return x!=null&&y!=null&&Long.bitCount(x.hash^y.hash)<=bits&&visual(x,y,bits);
+ }
 }

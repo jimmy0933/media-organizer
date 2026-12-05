@@ -27,7 +27,7 @@ package tw.mediaorganizer;
 
 public class Scanner {
     public static final class Item {
-        public android.net.Uri uri;public String name,mime,path;public long size,duration;public boolean video;public java.io.File thumb;public Similarity.Signature[] signatures;public java.util.List<FaceEngine.FaceSample> faces=new java.util.ArrayList<>();public boolean removed;
+        public android.net.Uri uri;public String name,mime,path;public long size,duration;public boolean video;public java.io.File thumb;public Similarity.Signature[] signatures,dense;public java.util.List<FaceEngine.FaceSample> faces=new java.util.ArrayList<>();public boolean removed;
     }
 }
 EOF

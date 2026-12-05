@@ -261,6 +261,7 @@ public class ScanService extends Service {
                         root.put("exact", groupsToJson(res.exact, itemMap));
                         root.put("similar", groupsToJson(res.similar, itemMap));
                         root.put("people", groupsToJson(res.people, itemMap));
+                        root.put("partial", groupsToJson(res.partial, itemMap));
                         root.put("unreadable", res.unreadable);
                         root.put("faceFailures", res.faceFailures);
                         root.put("faceError", res.faceError);

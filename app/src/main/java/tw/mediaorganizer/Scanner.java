@@ -11,7 +11,7 @@ import java.util.*;
 
 final class Scanner {
  static final class Item {
-  Uri uri;String name,mime,path;long size,duration;boolean video;File thumb;Similarity.Signature[] signatures;List<FaceEngine.FaceSample> faces=new ArrayList<>();boolean removed;
+  Uri uri;String name,mime,path;long size,duration;boolean video;File thumb;Similarity.Signature[] signatures,dense;List<FaceEngine.FaceSample> faces=new ArrayList<>();boolean removed;
  }
  static final class Group {
   String title;
@@ -29,7 +29,7 @@ final class Scanner {
  }
  static final class Result {
   final List<Item> all=new ArrayList<>();
-  final List<Group> exact=new ArrayList<>(),similar=new ArrayList<>(),people=new ArrayList<>();
+  final List<Group> exact=new ArrayList<>(),similar=new ArrayList<>(),people=new ArrayList<>(),partial=new ArrayList<>();
   int unreadable,faceFailures;String faceError="";
   synchronized Result snapshot(){
    Result copy=new Result();
@@ -37,6 +37,7 @@ final class Scanner {
    for(Group g:exact)copy.exact.add(g.snapshot());
    for(Group g:similar)copy.similar.add(g.snapshot());
    for(Group g:people)copy.people.add(g.snapshot());
+   for(Group g:partial)copy.partial.add(g.snapshot());
    copy.unreadable=unreadable;
    copy.faceFailures=faceFailures;
    copy.faceError=faceError;
@@ -126,7 +127,41 @@ final class Scanner {
    }
   }finally{if(engine!=null)engine.close();}
   if(progress!=null)progress.onPartialResult(result.snapshot());
+  if(mediaType!=1)partialVideos(result);
+  if(progress!=null)progress.onPartialResult(result.snapshot());
   return result.snapshot();
+ }
+ static final long STEP_MS=3000,MIN_PARTIAL_MS=15000;static final int MAX_DENSE=2400,MIN_FRAMES=(int)(MIN_PARTIAL_MS/STEP_MS);
+ private static String clock(long ms){long s=ms/1000;return s>=3600?String.format(Locale.US,"%d:%02d:%02d",s/3600,s/60%60,s%60):String.format(Locale.US,"%d:%02d",s/60,s%60);}
+ private static String shortName(String n){if(n==null)return "";return n.length()>18?n.substring(0,17)+"…":n;}
+ /** 找出只有一段連續內容重複的影片（整支相同／相似的已在其他分類）。 */
+ private void partialVideos(Result result)throws InterruptedException{
+  List<Item> videos=new ArrayList<>();
+  synchronized(result){for(Item item:result.all)if(item.video&&item.dense!=null)videos.add(item);}
+  Map<Item,Set<Group>> together=new HashMap<>();
+  synchronized(result){for(List<Group> list:Arrays.asList(result.exact,result.similar))for(Group g:list)for(Item it:g.items)together.computeIfAbsent(it,k->new HashSet<>()).add(g);}
+  Map<Item,Group> owner=new HashMap<>();Map<Group,List<String>> notes=new HashMap<>();
+  for(int x=0;x<videos.size();x++){
+   check(result);progress.report("部分重複比對 · "+(x+1)+" / "+videos.size());
+   Item a=videos.get(x);
+   for(int y=x+1;y<videos.size();y++){
+    Item b=videos.get(y);
+    Set<Group> ga=together.get(a),gb=together.get(b);
+    if(ga!=null&&gb!=null&&!Collections.disjoint(ga,gb))continue;
+    Similarity.Segment seg=Similarity.partial(a.dense,b.dense,bits,MIN_FRAMES);
+    if(seg==null)continue;
+    Group g=owner.get(a),h=owner.get(b);
+    if(g==null)g=h;
+    if(g==null){g=new Group("");}
+    else if(h!=null&&h!=g){synchronized(result){for(Item it:h.items){g.addItem(it);owner.put(it,g);}result.partial.remove(h);}notes.computeIfAbsent(g,k->new ArrayList<>()).addAll(notes.getOrDefault(h,Collections.emptyList()));}
+    g.addItem(a);g.addItem(b);owner.put(a,g);owner.put(b,g);
+    List<String> list=notes.computeIfAbsent(g,k->new ArrayList<>());
+    if(list.size()<4)list.add(shortName(a.name)+" "+clock(seg.startA*STEP_MS)+"–"+clock((seg.startA+seg.length)*STEP_MS)+" ≈ "+shortName(b.name)+" "+clock(seg.startB*STEP_MS)+"–"+clock((seg.startB+seg.length)*STEP_MS));
+    g.title="部分重複影片 · 連續片段比對\n"+String.join("\n",list);
+    synchronized(result){if(!result.partial.contains(g))result.partial.add(g);}
+    if(progress!=null)progress.onPartialResult(result.snapshot());
+   }
+  }
  }
  private void query(Result result,boolean video)throws InterruptedException{
   Uri base=video?MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY):MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
@@ -161,6 +196,8 @@ final class Scanner {
    retriever.setDataSource(context,item.uri);String duration=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);if(duration!=null)item.duration=Long.parseLong(duration);
    if(item.duration<=0)throw new IOException("影片時長不可讀");item.signatures=new Similarity.Signature[7];
    for(int n=0;n<7;n++){check(result);long time=(long)(item.duration*1000*(n+.5)/7);Bitmap frame=retriever.getScaledFrameAtTime(time,MediaMetadataRetriever.OPTION_CLOSEST,640,640);if(frame!=null){try{if(item.thumb==null)item.thumb=writeThumb(frame,"video");item.signatures[n]=signature(frame);faces(item,frame,engine,result);}finally{frame.recycle();}}}
+   if(item.duration>=MIN_PARTIAL_MS){int count=(int)Math.min(MAX_DENSE,item.duration/STEP_MS);item.dense=new Similarity.Signature[count];
+    for(int n=0;n<count;n++){check(result);Bitmap frame=retriever.getScaledFrameAtTime(n*STEP_MS*1000L,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,160,160);if(frame!=null){try{item.dense[n]=signature(frame);}finally{frame.recycle();}}}}
   }finally{retriever.release();}}
  }
  private void faces(Item item,Bitmap bitmap,FaceEngine engine,Result result){

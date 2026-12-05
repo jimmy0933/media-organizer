@@ -18,6 +18,23 @@ public class SimilarityTest {
   check(Similarity.cosine(new float[]{Float.NaN},new float[]{1})==-1,"nonfinite embeddings rejected");
   check(!Similarity.visual(null,a,5),"unreadable image excluded");
   check(Similarity.escapeLike("trip_2026%").equals("trip\\_2026\\%"),"SQL LIKE wildcards escaped");
+  java.util.Random rnd=new java.util.Random(7);
+  Similarity.Signature[] longA=new Similarity.Signature[40],longB=new Similarity.Signature[30];
+  for(int i=0;i<longA.length;i++)longA[i]=new Similarity.Signature(rnd.nextLong(),100+i,90,80,1500,1.78);
+  for(int i=0;i<longB.length;i++)longB[i]=new Similarity.Signature(rnd.nextLong(),30,200-i,40,1500,1.78);
+  for(int i=0;i<8;i++)longB[5+i]=new Similarity.Signature(longA[20+i].hash^1,longA[20+i].r,longA[20+i].g,longA[20+i].b,1500,1.78);
+  Similarity.Segment seg=Similarity.partial(longA,longB,5,5);
+  check(seg!=null&&seg.startA==20&&seg.startB==5&&seg.length==8,"partial segment found at different offsets");
+  check(Similarity.partial(longA,longB,5,9)==null,"segment shorter than minimum rejected");
+  longB[8]=new Similarity.Signature(~longB[8].hash,1,1,1,1500,1.78);
+  seg=Similarity.partial(longA,longB,5,5);
+  check(seg!=null&&seg.length==8,"single missed frame tolerated");
+  longB[7]=longB[8];longB[9]=longB[8];
+  check(Similarity.partial(longA,longB,5,5)==null,"broken run no longer matches");
+  Similarity.Signature[] other=new Similarity.Signature[30];
+  for(int i=0;i<other.length;i++)other[i]=new Similarity.Signature(rnd.nextLong(),250,10,10,1500,1.78);
+  check(Similarity.partial(longA,other,5,5)==null,"unrelated videos not partial");
+  check(Similarity.partial(null,longA,5,5)==null&&Similarity.partial(new Similarity.Signature[2],longA,5,5)==null,"too short or missing signatures rejected");
   System.out.println(checks+" checks passed");
  }
 }

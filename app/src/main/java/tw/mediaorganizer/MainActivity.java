@@ -167,9 +167,9 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
   tabBg.setCornerRadius(dp(8));
   tabs.setBackground(tabBg);
   tabs.setPadding(dp(4), dp(4), dp(4), dp(4));
-  String[] names={"重複","相似","人物","全部"};
-  tabButtons = new TextView[4];
-  for(int i=0;i<4;i++){
+  String[] names={"重複","相似","人物","全部","部分"};
+  tabButtons = new TextView[5];
+  for(int i=0;i<5;i++){
     final int idx=i;
     TextView tab=new TextView(this);
     tab.setText(names[i]);
@@ -186,7 +186,7 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
 
     tab.setOnClickListener(v->{
       mode=idx;limit=20;
-      for(int j=0;j<4;j++) {
+      for(int j=0;j<5;j++) {
         tabButtons[j].setTextColor(j==idx?BG:TEXT_SEC);
         if(j==idx) tabButtons[j].setBackground(activeBg);
         else tabButtons[j].setBackgroundColor(Color.TRANSPARENT);
@@ -394,7 +394,7 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
    saveScanCache(scanned);
    int mediaType=mediaTypeSpinner.getSelectedItemPosition();
    boolean full=Build.VERSION.SDK_INT<33||((mediaType!=2?permission("android.permission.READ_MEDIA_IMAGES"):true)&&(mediaType!=1?permission("android.permission.READ_MEDIA_VIDEO"):true));
-   String summary="完成 · "+scanned.all.size()+" 個檔案 · "+scanned.exact.size()+" 組重複 · "+scanned.similar.size()+" 組相似 · "+scanned.people.size()+" 組人物";
+   String summary="完成 · "+scanned.all.size()+" 個檔案 · "+scanned.exact.size()+" 組重複 · "+scanned.similar.size()+" 組相似 · "+scanned.partial.size()+" 組部分重複 · "+scanned.people.size()+" 組人物";
    if(!sourceFilters.isEmpty())summary+=" (來源: 已選 "+sourceFilters.size()+" 個資料夾)";
    if(!full)summary+="\n目前只有部分媒體授權；結果不涵蓋全手機。";
    if(scanned.unreadable>0)summary+="\n讀取／解碼失敗 "+scanned.unreadable+" 次";
@@ -609,11 +609,12 @@ public int getItemCount() { return data.size(); }
       newData.add(new ListItem(0, null, null, "先掃描，再選擇要整理的群組。\n" +
 "完全重複：檔案內容一致\n" +
 "相似：畫面接近，仍須人工查看\n" +
+"部分：兩支影片共用一段連續內容\n" +
 "人物：抽樣人臉特徵接近，不保證同一人\n" +
 "註：掃描過程中即可勾選刪除或搬移！", false));
       if (adapter != null) adapter.update(newData); return;
   }
-  List<Scanner.Group> groups=mode==0?result.exact:mode==1?result.similar:result.people;
+  List<Scanner.Group> groups=mode==0?result.exact:mode==1?result.similar:mode==4?result.partial:result.people;
   if(mode==3){groups=new ArrayList<>();for(Scanner.Item item:result.all)if(!item.removed){Scanner.Group g=new Scanner.Group(item.video?"影片":"照片");g.items.add(item);groups.add(g);}}
   int displayed=0;
   for(Scanner.Group group:groups){
@@ -630,7 +631,7 @@ public int getItemCount() { return data.size(); }
   }
   if(displayed>limit) newData.add(new ListItem(5, null, null, "顯示更多群組...", false));
   if(displayed==0) {
-      newData.add(new ListItem(3, null, null, mode==2?"沒有跨檔案的人物群組。需有清楚正面人臉；人物分析選項須在掃描前啟用。":"此分類尚無符合項目，請嘗試查看其他分類。", false));
+      newData.add(new ListItem(3, null, null, mode==4?"沒有部分重複的影片。需為 15 秒以上的影片，且兩支影片共用至少 15 秒連續內容。":mode==2?"沒有跨檔案的人物群組。需有清楚正面人臉；人物分析選項須在掃描前啟用。":"此分類尚無符合項目，請嘗試查看其他分類。", false));
   }
   if (adapter != null) adapter.update(newData);
  }
@@ -1200,7 +1201,7 @@ public int getItemCount() { return data.size(); }
     org.json.JSONObject o=all.getJSONObject(i);Scanner.Item item=new Scanner.Item();item.uri=Uri.parse(o.getString("uri"));item.name=o.optString("name","");item.mime=o.optString("mime",null);item.path=o.optString("path","");item.size=o.optLong("size",0);item.duration=o.optLong("duration",0);item.video=o.optBoolean("video",false);item.removed=o.optBoolean("removed",false);
     if(o.has("thumb"))item.thumb=new java.io.File(o.getString("thumb"));res.all.add(item);
    }
-   res.exact.addAll(jsonToGroups(root.getJSONArray("exact"),res.all));res.similar.addAll(jsonToGroups(root.getJSONArray("similar"),res.all));res.people.addAll(jsonToGroups(root.getJSONArray("people"),res.all));
+   res.exact.addAll(jsonToGroups(root.getJSONArray("exact"),res.all));res.similar.addAll(jsonToGroups(root.getJSONArray("similar"),res.all));res.people.addAll(jsonToGroups(root.getJSONArray("people"),res.all));if(root.has("partial"))res.partial.addAll(jsonToGroups(root.getJSONArray("partial"),res.all));
    res.unreadable=root.optInt("unreadable",0);res.faceFailures=root.optInt("faceFailures",0);res.faceError=root.optString("faceError","");
 
    if(root.has("generation")) {
