@@ -572,9 +572,11 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
                      final String currentTag = item.item.uri.toString();
                      tw.mediaorganizer.OperationController.getInstance().getThumbWorker().execute(() -> {
                          android.graphics.Bitmap b = smallThumb(item.item.thumb);
-                         if(b != null) {
-                             thumbCache.put(item.item.thumb.getPath(), b);
-                             ui(() -> { if(currentTag.equals(thumb.getTag())) thumb.setImageBitmap(b); });
+                         if(b == null) { try { b = getContentResolver().loadThumbnail(item.item.uri, new android.util.Size(220, 220), null); } catch (Exception e) { b = null; } }
+                         final android.graphics.Bitmap fb = b;
+                         if(fb != null) {
+                             thumbCache.put(item.item.thumb.getPath(), fb);
+                             ui(() -> { if(currentTag.equals(thumb.getTag())) thumb.setImageBitmap(fb); });
                          }
                      });
                  }
