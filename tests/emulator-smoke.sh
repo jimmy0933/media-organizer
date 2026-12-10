@@ -138,6 +138,97 @@ for run_idx in {1..5}; do
    fi
 done
 
+# ---- 影片共用片段：推入測試影片、實際掃描，驗證 MediaCodec 取樣與比對 ----
+dump_ui() {
+   local out="$1"
+   for attempt in 1 2 3 4 5; do
+      if timeout 20s adb -s emulator-5554 shell uiautomator dump /data/local/tmp/window_dump.xml >/dev/null 2>&1 \
+         && timeout 10s adb -s emulator-5554 shell cat /data/local/tmp/window_dump.xml > "$out" \
+         && grep -q "hierarchy" "$out"; then
+         return 0
+      fi
+      sleep 2
+   done
+   return 1
+}
+tap_text() {
+   local text="$1" xml="$2"
+   local bounds
+   bounds=$(grep -oP "text=\"$text\"[^>]*?bounds=\"\K[^\"]+" "$xml" | head -1 || true)
+   if [ -z "$bounds" ]; then echo "ERROR: '$text' not found on screen."; return 1; fi
+   local x1 y1 x2 y2
+   x1=$(echo "$bounds" | grep -oP '^\[\K\d+'); y1=$(echo "$bounds" | grep -oP '^\[\d+,\K\d+')
+   x2=$(echo "$bounds" | grep -oP '\]\[\K\d+'); y2=$(echo "$bounds" | grep -oP '\]\[\d+,\K\d+')
+   timeout 10s adb -s emulator-5554 shell input tap $(( (x1 + x2) / 2 )) $(( (y1 + y2) / 2 ))
+}
+
+if [[ "$CRASH_FOUND" != "true" ]]; then
+   echo "--- Video shared-segment scan ---"
+   timeout 10s adb -s emulator-5554 shell mkdir -p /sdcard/Movies/mo_smoke
+   for f in tests/fixtures/videos/*.mp4; do
+      timeout 60s adb -s emulator-5554 push "$f" /sdcard/Movies/mo_smoke/ >/dev/null
+      timeout 10s adb -s emulator-5554 shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE \
+         -d "file:///sdcard/Movies/mo_smoke/$(basename "$f")" >/dev/null 2>&1 || true
+   done
+   timeout 30s adb -s emulator-5554 shell content call --uri content://media --method scan_volume --arg external_primary >/dev/null 2>&1 || true
+   VIDEO_ROWS=0
+   for attempt in $(seq 1 20); do
+      timeout 10s adb -s emulator-5554 shell content query --uri content://media/external/video/media \
+         --projection _display_name:duration > "$DIAG_DIR/mediastore_api${API_LEVEL}.txt" 2>&1 || true
+      VIDEO_ROWS=$(grep -c "mo_" "$DIAG_DIR/mediastore_api${API_LEVEL}.txt" || true)
+      [ "$VIDEO_ROWS" -ge 5 ] && break
+      sleep 3
+   done
+   echo "MediaStore indexed $VIDEO_ROWS test videos"
+   if [ "$VIDEO_ROWS" -lt 5 ]; then echo "ERROR: test videos not indexed by MediaStore."; exit 1; fi
+
+   if [ "$API_LEVEL" -ge 33 ]; then
+      timeout 10s adb -s emulator-5554 shell pm grant tw.mediaorganizer android.permission.READ_MEDIA_VIDEO
+      timeout 10s adb -s emulator-5554 shell pm grant tw.mediaorganizer android.permission.READ_MEDIA_IMAGES
+   else
+      timeout 10s adb -s emulator-5554 shell pm grant tw.mediaorganizer android.permission.READ_EXTERNAL_STORAGE
+   fi
+   timeout 10s adb -s emulator-5554 shell am force-stop tw.mediaorganizer || true
+   timeout 10s adb -s emulator-5554 logcat -c || true
+   timeout 30s adb -s emulator-5554 shell am start -W tw.mediaorganizer/.MainActivity
+   sleep 8
+   dump_ui window_dump_scan.xml
+   tap_text "開始掃描" window_dump_scan.xml
+   SCAN_DONE=false
+   for attempt in $(seq 1 60); do
+      sleep 5
+      dump_ui window_dump_scan.xml || continue
+      if grep -q "完成 ·" window_dump_scan.xml; then SCAN_DONE=true; break; fi
+   done
+   cp window_dump_scan.xml "$DIAG_DIR/window_dump_scan_done_api${API_LEVEL}.xml"
+   timeout 10s adb -s emulator-5554 logcat -d -s MediaOrganizer > "$DIAG_DIR/video_prints_api${API_LEVEL}.txt" || true
+   cat "$DIAG_DIR/video_prints_api${API_LEVEL}.txt"
+   if [[ "$SCAN_DONE" != "true" ]]; then echo "ERROR: scan did not finish."; exit 1; fi
+
+   SUMMARY_GROUPS=$(grep -oP '\d+(?= 組影片共用片段)' window_dump_scan.xml | head -1 || true)
+   echo "Shared-segment groups in summary: ${SUMMARY_GROUPS:-none}"
+   tap_text "影片" window_dump_scan.xml
+   sleep 3
+   : > window_dump_videos.xml
+   for page in 1 2 3; do
+      dump_ui window_dump_page.xml
+      cat window_dump_page.xml >> window_dump_videos.xml
+      cp window_dump_page.xml "$DIAG_DIR/window_dump_videos_p${page}_api${API_LEVEL}.xml"
+      timeout 10s adb -s emulator-5554 shell screencap -p /sdcard/screen.png || true
+      timeout 10s adb -s emulator-5554 pull /sdcard/screen.png "$DIAG_DIR/screen_videos_p${page}_api${API_LEVEL}.png" || true
+      timeout 10s adb -s emulator-5554 shell input swipe 540 1500 540 700 400 || true
+      sleep 2
+   done
+   GROUPS=${SUMMARY_GROUPS:-0}
+   for name in mo_a_camera_like mo_b_reencoded_clip mo_c_hevc mo_d_compilation; do
+      if ! grep -q "$name" window_dump_videos.xml; then echo "ERROR: $name missing from video groups."; exit 1; fi
+   done
+   if grep -q "mo_e_unrelated" window_dump_videos.xml; then echo "ERROR: unrelated video was grouped."; exit 1; fi
+   if [ "$GROUPS" -ne 2 ]; then echo "ERROR: expected 2 shared-segment groups."; exit 1; fi
+   if timeout 10s adb -s emulator-5554 logcat -d | grep -q "FATAL EXCEPTION"; then CRASH_FOUND=true; fi
+   echo "PASS: video shared-segment groups found."
+fi
+
 if [[ "$CRASH_FOUND" == "true" ]]; then
    echo "Smoke test failed."
    exit 1

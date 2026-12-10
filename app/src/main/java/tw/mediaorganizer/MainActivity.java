@@ -167,7 +167,8 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
   tabBg.setCornerRadius(dp(8));
   tabs.setBackground(tabBg);
   tabs.setPadding(dp(4), dp(4), dp(4), dp(4));
-  String[] names={"重複","相似","人物","全部","部分"};
+  String[] names={"重複","相似","影片","人物","全部"};
+  final int[] tabModes={0,1,4,2,3};
   tabButtons = new TextView[5];
   for(int i=0;i<5;i++){
     final int idx=i;
@@ -185,7 +186,7 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
     else tab.setBackgroundColor(Color.TRANSPARENT);
 
     tab.setOnClickListener(v->{
-      mode=idx;limit=20;
+      mode=tabModes[idx];limit=20;
       for(int j=0;j<5;j++) {
         tabButtons[j].setTextColor(j==idx?BG:TEXT_SEC);
         if(j==idx) tabButtons[j].setBackground(activeBg);
@@ -238,7 +239,7 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
   Scanner.Result cached=loadScanCache();
   if(cached!=null&&!cached.all.isEmpty()){
    result=cached;
-   status.setText("已載入上次記錄\n" + cached.all.size() + " 個檔案 · " + cached.exact.size() + " 組重複 · " + cached.similar.size() + " 組相似");
+   status.setText("已載入上次記錄\n" + cached.all.size() + " 個檔案 · " + cached.exact.size() + " 組重複 · " + cached.similar.size() + " 組相似 · " + cached.partial.size() + " 組影片共用片段");
   }
   render();
 
@@ -394,7 +395,7 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
    saveScanCache(scanned);
    int mediaType=mediaTypeSpinner.getSelectedItemPosition();
    boolean full=Build.VERSION.SDK_INT<33||((mediaType!=2?permission("android.permission.READ_MEDIA_IMAGES"):true)&&(mediaType!=1?permission("android.permission.READ_MEDIA_VIDEO"):true));
-   String summary="完成 · "+scanned.all.size()+" 個檔案 · "+scanned.exact.size()+" 組重複 · "+scanned.similar.size()+" 組相似 · "+scanned.partial.size()+" 組部分重複 · "+scanned.people.size()+" 組人物";
+   String summary="完成 · "+scanned.all.size()+" 個檔案 · "+scanned.exact.size()+" 組重複 · "+scanned.similar.size()+" 組相似 · "+scanned.partial.size()+" 組影片共用片段 · "+scanned.people.size()+" 組人物";
    if(!sourceFilters.isEmpty())summary+=" (來源: 已選 "+sourceFilters.size()+" 個資料夾)";
    if(!full)summary+="\n目前只有部分媒體授權；結果不涵蓋全手機。";
    if(scanned.unreadable>0)summary+="\n讀取／解碼失敗 "+scanned.unreadable+" 次";
@@ -610,8 +611,8 @@ public int getItemCount() { return data.size(); }
   if(result==null||result.all.isEmpty()){
       newData.add(new ListItem(0, null, null, "先掃描，再選擇要整理的群組。\n" +
 "完全重複：檔案內容一致\n" +
-"相似：畫面接近，仍須人工查看\n" +
-"部分：兩支影片共用一段連續內容\n" +
+"相似：照片畫面接近，仍須人工查看\n" +
+"影片：兩支影片共用任何一段內容（剪輯、合輯、轉檔都算）\n" +
 "人物：抽樣人臉特徵接近，不保證同一人\n" +
 "註：掃描過程中即可勾選刪除或搬移！", false));
       if (adapter != null) adapter.update(newData); return;
@@ -633,7 +634,7 @@ public int getItemCount() { return data.size(); }
   }
   if(displayed>limit) newData.add(new ListItem(5, null, null, "顯示更多群組...", false));
   if(displayed==0) {
-      newData.add(new ListItem(3, null, null, mode==4?"沒有部分重複的影片。需為 15 秒以上的影片，且兩支影片共用至少 15 秒連續內容。":mode==2?"沒有跨檔案的人物群組。需有清楚正面人臉；人物分析選項須在掃描前啟用。":"此分類尚無符合項目，請嘗試查看其他分類。", false));
+      newData.add(new ListItem(3, null, null, mode==4?"沒有共用片段的影片。兩支影片要有約 3 秒以上相同的畫面才會列出；檔案完全相同的在「重複」。":mode==2?"沒有跨檔案的人物群組。需有清楚正面人臉；人物分析選項須在掃描前啟用。":"此分類尚無符合項目，請嘗試查看其他分類。", false));
   }
   if (adapter != null) adapter.update(newData);
  }
@@ -1186,7 +1187,7 @@ public int getItemCount() { return data.size(); }
  }
  public synchronized void removeJournal(Uri uri)throws Exception{JSONArray a=readJournal(),next=new JSONArray();for(int i=0;i<a.length();i++)if(!a.getJSONObject(i).getString("uri").equals(uri.toString()))next.put(a.getJSONObject(i));writeJournal(next);}
  private void undo(){if(op().fileBusy()||busy)return;try{JSONArray a=readJournal();if(a.length()==0){status.setText("沒有可復原的移動紀錄。");return;}new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("復原上次移動").setMessage("將 "+a.length()+" 個紀錄移回原資料夾。同名檔會加識別碼；已不存在的檔案會列為失敗。").setNegativeButton("取消",null).setPositiveButton("復原",(d,w)->{try{op().setPending(new ArrayList<>());for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);MoveRecord r=new MoveRecord();r.uri=Uri.parse(o.getString("uri"));r.newPath=o.getString("path");r.newName=o.getString("name");op().getPending().add(r);}op().setUndoing(true);op().setOperationHasSuccess(false);op().setOperationMoved(0);op().setOperationFailed(0);op().setFileBusy(true);updateSelection();requestWrite();}catch(Exception e){status.setText("復原紀錄無法讀取。");}}).show();}catch(Exception e){status.setText("復原紀錄無法讀取。");}}
- private void help(){new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("使用說明與隱私").setMessage("1. 授權所有照片與影片後開始掃描。可篩選來源資料夾，或對全相簿掃描。\n2. 重複採 SHA-256；相似照片使用感知雜湊、色彩與比例，影片抽取 7 個畫面。\n3. 人物在手機內用 MobileFaceNet 比對抽樣人臉；分數不是準確率。正面清楚人臉效果較好。\n4. 掃描過程中即可即時勾選檔案進行『移到此資料夾』或『刪除』。\n5. 不自動刪除、不上傳、不在背景持續監控。\n6. 復原只保留上次移動批次。清快取只移除本程式縮圖，不動原照片／影片。").setPositiveButton("關閉",null).show();}
+ private void help(){new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("使用說明與隱私").setMessage("1. 授權所有照片與影片後開始掃描。可篩選來源資料夾，或對全相簿掃描。\n2. 重複採 SHA-256；相似照片使用感知雜湊、色彩與比例；影片每秒取畫面指紋，兩支影片只要有一段內容相同就列在「影片」。\n3. 人物在手機內用 MobileFaceNet 比對抽樣人臉；分數不是準確率。正面清楚人臉效果較好。\n4. 掃描過程中即可即時勾選檔案進行『移到此資料夾』或『刪除』。\n5. 不自動刪除、不上傳、不在背景持續監控。\n6. 復原只保留上次移動批次。清快取只移除本程式縮圖，不動原照片／影片。").setPositiveButton("關閉",null).show();}
  private void clearThumbs(){resultGeneration = ScanService.clearCacheAsync(this);}
  private File cacheFile(){return new File(getFilesDir(),"scan-cache.json");}
  public void saveScanCache(Scanner.Result res){
