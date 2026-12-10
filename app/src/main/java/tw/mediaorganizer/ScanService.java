@@ -137,12 +137,14 @@ public class ScanService extends Service {
                 ScanListener l = activeListener;
                 if (l != null) l.onComplete(scanned, jobGen);
             } catch (InterruptedException e) {
+                DiagLog.log("掃描已停止（使用者取消或背景逾時）");
                 if (currentSnapshot != null) {
                     saveScanCache(appContext, currentSnapshot, jobGen);
                 }
                 ScanListener l = activeListener;
                 if (l != null) l.onError("掃描已停止，已呈現部分結果與記錄。", jobGen);
             } catch (Throwable e) {
+                DiagLog.error("掃描失敗", e);
                 if (currentSnapshot != null) {
                     saveScanCache(appContext, currentSnapshot, jobGen);
                 }

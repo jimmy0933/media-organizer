@@ -748,6 +748,29 @@ public int getItemCount() { return data.size(); }
   cacheBtnLp.setMargins(0, dp(12), 0, 0);
   toolsCard.addView(cacheBtn, cacheBtnLp);
 
+  Button copyLogBtn = button("複製診斷記錄", ()->{
+    String text=DiagLog.dump(this);
+    android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+    if(cm!=null)cm.setPrimaryClip(android.content.ClipData.newPlainText("相簿整理員診斷記錄",text));
+    Toast.makeText(this,"已複製 "+DiagLog.size()+" 行診斷記錄，可貼給開發者排查",Toast.LENGTH_LONG).show();
+  });
+  LinearLayout.LayoutParams copyLogLp = new LinearLayout.LayoutParams(-1, dp(42));
+  copyLogLp.setMargins(0, dp(12), 0, 0);
+  toolsCard.addView(copyLogBtn, copyLogLp);
+
+  Button clearLogBtn = button("清除診斷記錄", ()->{
+    DiagLog.clear();
+    Toast.makeText(this,"診斷記錄已清除",Toast.LENGTH_SHORT).show();
+  });
+  LinearLayout.LayoutParams clearLogLp = new LinearLayout.LayoutParams(-1, dp(42));
+  clearLogLp.setMargins(0, dp(12), 0, 0);
+  toolsCard.addView(clearLogBtn, clearLogLp);
+
+  TextView logNote = text("診斷記錄包含掃描耗時、影片檔名、長度與解碼方式，只存在本機；按「複製」後才會放到剪貼簿。", 12);
+  LinearLayout.LayoutParams logNoteLp = new LinearLayout.LayoutParams(-1, -2);
+  logNoteLp.setMargins(0, dp(8), 0, 0);
+  toolsCard.addView(logNote, logNoteLp);
+
   Button helpBtn = button("使用說明與隱私", this::help);
   LinearLayout.LayoutParams helpBtnLp = new LinearLayout.LayoutParams(-1, dp(42));
   helpBtnLp.setMargins(0, dp(12), 0, 0);

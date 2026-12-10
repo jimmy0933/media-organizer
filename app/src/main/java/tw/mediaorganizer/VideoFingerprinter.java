@@ -37,6 +37,8 @@ final class VideoFingerprinter {
  private long lastReport;
  /** 最後一次使用的取樣方式，供除錯與測試記錄。 */
  String lastMode="";
+ /** 系統解碼器失敗、改用備援方式時的錯誤摘要。 */
+ String lastError="";
 
  VideoFingerprinter(Context c,Check k,Progress p){context=c;check=k;progress=p;}
 
@@ -58,8 +60,9 @@ final class VideoFingerprinter {
   try{
    VideoPrint.Print p=extractWithCodec(uri,durationMs);
    if(p!=null&&p.size()>0)return p;
+   lastError="解碼器沒有輸出可用畫面 ("+lastMode+")";
   }catch(InterruptedException e){throw e;}
-  catch(Exception|LinkageError e){/* 改用備援方式 */}
+  catch(Exception|LinkageError e){lastError=e.getClass().getSimpleName()+": "+e.getMessage()+" ("+lastMode+")";}
   try{return extractWithRetriever(uri,durationMs);}
   catch(InterruptedException e){throw e;}
   catch(Exception|LinkageError e){return null;}
@@ -111,7 +114,7 @@ final class VideoFingerprinter {
     codec.configure(format,null,null,0);
    }
    codec.start();
-   lastMode=(keyOnly?"keyframes":"sequential")+" keys="+keys.size()+" step="+stepUs/1000+"ms";
+   lastMode=(keyOnly?"keyframes":"sequential")+" keys="+keys.size()+" step="+stepUs/1000+"ms "+mime+" "+(format.containsKey(MediaFormat.KEY_WIDTH)?format.getInteger(MediaFormat.KEY_WIDTH)+"x"+format.getInteger(MediaFormat.KEY_HEIGHT):"")+" "+codec.getName();
    VideoPrint.Builder out=new VideoPrint.Builder();
    if(keyOnly)decodeKeyframes(ex,codec,keys,out,durationUs);
    else{

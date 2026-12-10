@@ -56,6 +56,9 @@ final class Scanner {
   if(mediaType!=2)query(result,false);
   if(mediaType!=1)query(result,true);
   check(result);
+  long scanStart=System.currentTimeMillis();
+  int videoCount=0;synchronized(result){for(Item it:result.all)if(it.video)videoCount++;}
+  DiagLog.log("掃描開始 · 檔案 "+result.all.size()+"（照片 "+(result.all.size()-videoCount)+"、影片 "+videoCount+"）· 人物="+people+" 相似度位元="+bits+" 類型="+mediaType+" 來源篩選="+sourceFilters.size());
   if(progress!=null)progress.onPartialResult(result.snapshot());
   Map<String,List<Item>> sizes=new HashMap<>();
   synchronized(result){for(Item item:result.all)sizes.computeIfAbsent((item.video?"v":"p")+item.size,k->new ArrayList<>()).add(item);}
@@ -76,6 +79,8 @@ final class Scanner {
   }
   if(progress!=null)progress.onPartialResult(result.snapshot());
 
+  DiagLog.log("檔案雜湊核對完成 · 候選 "+i+" 個 · 耗時 "+(System.currentTimeMillis()-scanStart)+"ms");
+  long analyzeStart=System.currentTimeMillis();long photoMs=0;int photos=0;
   FaceEngine engine=null;if(people)try{engine=new FaceEngine(context);}catch(Exception|LinkageError e){synchronized(result){result.faceError="人物模型無法啟動："+e.getClass().getSimpleName();}}
   List<Group> representatives=new ArrayList<>();
   List<Group> candidatePeople=new ArrayList<>();
@@ -85,8 +90,11 @@ final class Scanner {
     check(result);Item item;synchronized(result){item=result.all.get(i);}
     label="分析 "+(i+1)+" / "+total+" · "+item.name;
     progress.report(label);
+    long itemStart=System.currentTimeMillis();
     try{
      analyze(item,engine,result);
+     long took=System.currentTimeMillis()-itemStart;
+     if(!item.video){photoMs+=took;photos++;if(took>3000)DiagLog.log("照片較慢 "+item.name+" "+took+"ms");}
      if(item.signatures!=null){
       Group found=null;
       for(Group g:representatives){
@@ -126,13 +134,15 @@ final class Scanner {
       }
      }
     }catch(InterruptedException e){throw e;}
-    catch(Exception e){synchronized(result){result.unreadable++;}}
+    catch(Exception e){synchronized(result){result.unreadable++;}DiagLog.error("分析 "+item.name,e);}
     if(i%5==0&&progress!=null)progress.onPartialResult(result.snapshot());
    }
   }finally{if(engine!=null)engine.close();}
+  DiagLog.log("分析完成 · 耗時 "+(System.currentTimeMillis()-analyzeStart)+"ms · 照片 "+photos+" 張共 "+photoMs+"ms · 影片 "+result.videoPrints+" 支取樣共 "+result.videoPrintMs+"ms · 讀取失敗 "+result.unreadable);
   if(progress!=null)progress.onPartialResult(result.snapshot());
   if(mediaType!=1)partialVideos(result);
   if(progress!=null)progress.onPartialResult(result.snapshot());
+  DiagLog.log("掃描完成 · 總耗時 "+(System.currentTimeMillis()-scanStart)+"ms · 重複 "+result.exact.size()+" 相似 "+result.similar.size()+" 影片共用 "+result.partial.size()+" 人物 "+result.people.size());
   return result.snapshot();
  }
  private static String clock(long ms){long s=ms/1000;return s>=3600?String.format(Locale.US,"%d:%02d:%02d",s/3600,s/60%60,s%60):String.format(Locale.US,"%d:%02d",s/60,s%60);}
@@ -147,8 +157,10 @@ final class Scanner {
   if(videos.size()<2)return;
   check(result);progress.report("比對影片共用片段 · "+videos.size()+" 支影片");
   List<VideoPrint.Print> prints=new ArrayList<>();for(Item v:videos)prints.add(v.print);
+  long matchStart=System.currentTimeMillis();int frames=0;for(VideoPrint.Print p:prints)frames+=p.size();
   List<VideoPrint.Match> matches=VideoPrint.find(prints,partialBits(bits),PARTIAL_MIN_FRAMES,PARTIAL_BIN_MS,()->progress!=null&&progress.cancelled());
   check(result);
+  DiagLog.log("影片比對 · "+videos.size()+" 支、"+frames+" 張畫面 · 相符 "+matches.size()+" 對 · 耗時 "+(System.currentTimeMillis()-matchStart)+"ms");
   Map<Item,Set<Group>> exact=new HashMap<>();
   synchronized(result){for(Group g:result.exact)for(Item it:g.items)exact.computeIfAbsent(it,k->new HashSet<>()).add(g);}
   int[] parent=new int[videos.size()];for(int i=0;i<parent.length;i++)parent[i]=i;
@@ -205,8 +217,10 @@ final class Scanner {
   if(!item.video){Bitmap bitmap=ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.getContentResolver(),item.uri),(decoder,info,source)->{int w=info.getSize().getWidth(),h=info.getSize().getHeight();float scale=Math.min(1f,640f/Math.max(w,h));decoder.setTargetSize(Math.max(1,(int)(w*scale)),Math.max(1,(int)(h*scale)));decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);});
    try{item.thumb=writeThumb(bitmap,"photo");item.signatures=new Similarity.Signature[]{signature(bitmap)};faces(item,bitmap,engine,result);}finally{bitmap.recycle();}
   }else{
+   long t0=System.currentTimeMillis();
    // 縮圖優先用系統已快取的媒體縮圖，最快
    try{Bitmap t=context.getContentResolver().loadThumbnail(item.uri,new android.util.Size(320,320),null);try{item.thumb=writeThumb(t,"video");}finally{t.recycle();}}catch(Exception e){item.thumb=null;}
+   long tThumb=System.currentTimeMillis()-t0;
    int samples=engine!=null?7:item.thumb==null?1:0;
    if(item.duration<=0||samples>0){
     MediaMetadataRetriever retriever=new MediaMetadataRetriever();try{
@@ -221,12 +235,15 @@ final class Scanner {
      }
     }finally{retriever.release();}
    }
+   long tFrames=System.currentTimeMillis()-t0-tThumb;
    long started=System.currentTimeMillis();
    final String base=label;
    VideoFingerprinter printer=new VideoFingerprinter(context,()->check(result),(stage,pct)->progress.report(base+" · 影片取樣 "+pct+"%（"+stage+"）"));
    item.print=printer.extract(item.uri,item.duration);
    synchronized(result){result.videoPrints++;result.videoPrintMs+=System.currentTimeMillis()-started;}
-   android.util.Log.i("MediaOrganizer","video print "+item.name+" mode="+printer.lastMode+" frames="+(item.print==null?0:item.print.size())+" duration="+item.duration+"ms took="+(System.currentTimeMillis()-started)+"ms");
+   DiagLog.log(String.format(Locale.US,"影片 %s · %.1fMB · %.0f秒 · 縮圖 %dms · 人物取樣 %d張 %dms · 指紋 %s · %d張 %dms%s",
+    item.name,item.size/1048576.0,item.duration/1000.0,tThumb,samples,tFrames,printer.lastMode,item.print==null?0:item.print.size(),System.currentTimeMillis()-started,
+    printer.lastError.isEmpty()?"":" · 解碼器錯誤 "+printer.lastError));
   }
  }
  private void faces(Item item,Bitmap bitmap,FaceEngine engine,Result result){

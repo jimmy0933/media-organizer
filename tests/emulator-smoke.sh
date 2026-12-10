@@ -228,8 +228,34 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
    done
    if grep -q "mo_e_unrelated" window_dump_videos.xml; then echo "ERROR: unrelated video was grouped."; exit 1; fi
    if [ "$SEG_GROUPS" -ne 2 ]; then echo "ERROR: expected 2 shared-segment groups."; exit 1; fi
-   if timeout 10s adb -s emulator-5554 logcat -d | grep -q "FATAL EXCEPTION"; then CRASH_FOUND=true; fi
    echo "PASS: video shared-segment groups found."
+
+   # 設定 → 複製診斷記錄
+   dump_ui window_dump_main.xml
+   BOUNDS=$(grep -oP 'resource-id="tw.mediaorganizer:id/btn_settings".*?bounds="\K[^"]+' window_dump_main.xml || echo "")
+   if [ -z "$BOUNDS" ]; then echo "ERROR: Settings button not found for log copy."; exit 1; fi
+   X1=$(echo $BOUNDS | grep -oP '^\[\K\d+'); Y1=$(echo $BOUNDS | grep -oP '^\[\d+,\K\d+')
+   X2=$(echo $BOUNDS | grep -oP '\]\[\K\d+'); Y2=$(echo $BOUNDS | grep -oP '\]\[\d+,\K\d+')
+   timeout 10s adb -s emulator-5554 shell input tap $(( (X1 + X2) / 2 )) $(( (Y1 + Y2) / 2 ))
+   sleep 3
+   FOUND_COPY=false
+   for attempt in 1 2 3 4 5 6; do
+      dump_ui window_dump_log.xml || true
+      if grep -q 'text="複製診斷記錄"' window_dump_log.xml; then FOUND_COPY=true; break; fi
+      timeout 10s adb -s emulator-5554 shell input swipe 540 1600 540 500 400 || true
+      sleep 1
+   done
+   cp window_dump_log.xml "$DIAG_DIR/window_dump_log_api${API_LEVEL}.xml"
+   if [[ "$FOUND_COPY" != "true" ]]; then echo "ERROR: copy-log button not found in settings."; exit 1; fi
+   tap_text "複製診斷記錄" window_dump_log.xml
+   sleep 2
+   timeout 10s adb -s emulator-5554 shell screencap -p /sdcard/screen.png || true
+   timeout 10s adb -s emulator-5554 pull /sdcard/screen.png "$DIAG_DIR/screen_log_copied_api${API_LEVEL}.png" || true
+   if ! timeout 10s adb -s emulator-5554 shell pidof tw.mediaorganizer >/dev/null; then echo "ERROR: app died after copying log."; exit 1; fi
+   timeout 10s adb -s emulator-5554 logcat -d -s MediaOrganizer > "$DIAG_DIR/diaglog_api${API_LEVEL}.txt" || true
+   grep -q "掃描完成" "$DIAG_DIR/diaglog_api${API_LEVEL}.txt" || { echo "ERROR: diagnostic log missing scan summary."; exit 1; }
+   if timeout 10s adb -s emulator-5554 logcat -d | grep -q "FATAL EXCEPTION"; then CRASH_FOUND=true; fi
+   echo "PASS: diagnostic log copied."
 fi
 
 if [[ "$CRASH_FOUND" == "true" ]]; then
