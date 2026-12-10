@@ -219,12 +219,12 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
       timeout 10s adb -s emulator-5554 shell input swipe 540 1500 540 700 400 || true
       sleep 2
    done
-   GROUPS=${SUMMARY_GROUPS:-0}
+   SEG_GROUPS=${SUMMARY_GROUPS:-0}
    for name in mo_a_camera_like mo_b_reencoded_clip mo_c_hevc mo_d_compilation; do
       if ! grep -q "$name" window_dump_videos.xml; then echo "ERROR: $name missing from video groups."; exit 1; fi
    done
    if grep -q "mo_e_unrelated" window_dump_videos.xml; then echo "ERROR: unrelated video was grouped."; exit 1; fi
-   if [ "$GROUPS" -ne 2 ]; then echo "ERROR: expected 2 shared-segment groups."; exit 1; fi
+   if [ "$SEG_GROUPS" -ne 2 ]; then echo "ERROR: expected 2 shared-segment groups."; exit 1; fi
    if timeout 10s adb -s emulator-5554 logcat -d | grep -q "FATAL EXCEPTION"; then CRASH_FOUND=true; fi
    echo "PASS: video shared-segment groups found."
 fi
