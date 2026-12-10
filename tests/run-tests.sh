@@ -5,7 +5,13 @@ rm -rf .test-classes
 mkdir -p .test-classes
 
 # Download a real org.json library
-wget -q -O .test-classes/json-20231013.jar https://repo1.maven.org/maven2/org/json/json/20231013/json-20231013.jar
+JSON_URL=https://repo1.maven.org/maven2/org/json/json/20231013/json-20231013.jar
+for attempt in 1 2 3 4 5; do
+  if wget -q -O .test-classes/json-20231013.jar "$JSON_URL" || curl -fsSL -o .test-classes/json-20231013.jar "$JSON_URL"; then break; fi
+  echo "org.json download failed (attempt $attempt), retrying..." >&2
+  [ "$attempt" = 5 ] && exit 1
+  sleep $((attempt * 5))
+done
 
 # Provide Java stub dependencies for Android to compile headless tests
 cat << 'EOF' > .test-classes/Uri.java
