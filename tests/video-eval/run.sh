@@ -35,7 +35,7 @@ if [ ! -f neg/si_29.mp4 ]; then
   $F -i sintel.mp4 -an -c:v libx264 -preset veryfast -f segment -segment_time 30 -reset_timestamps 1 -force_key_frames "expr:gte(t,n_forced*30)" neg/si_%02d.mp4
 fi
 javac -d classes "$ROOT/app/src/main/java/tw/mediaorganizer/VideoPrint.java" "$ROOT/tests/video-eval/Eval.java" "$ROOT/tests/video-eval/Neg.java"
-echo "== 14 支影片（7 組部分重複 + 4 個同片不同段落），取樣方式同手機：關鍵影格密時只取關鍵影格，否則每秒一張"
-for bits in 8 10 12; do java -cp classes Eval lib "$bits" 3 1000 1000 hybrid1 | grep -E "^(MISS|FP|bits)"; done
+echo "== 14 支影片（7 組部分重複 + 4 個同片不同段落），取樣方式同手機：關鍵影格密時只取關鍵影格，否則逐格解碼；5 分鐘內每秒一張、30 分鐘內每 2 秒一張"
+for bits in 8 10 12; do java -cp classes Eval lib "$bits" 3 1000 1000 device | grep -E "^(MISS|FP|bits)"; done
 echo "== 52 段互不重疊的 30 秒片段（1326 組都不應相符）"
 for bits in 8 10 12; do java -cp classes Neg neg "$bits" 3; done

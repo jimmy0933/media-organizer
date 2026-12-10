@@ -398,6 +398,7 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
    String summary="完成 · "+scanned.all.size()+" 個檔案 · "+scanned.exact.size()+" 組重複 · "+scanned.similar.size()+" 組相似 · "+scanned.partial.size()+" 組影片共用片段 · "+scanned.people.size()+" 組人物";
    if(!sourceFilters.isEmpty())summary+=" (來源: 已選 "+sourceFilters.size()+" 個資料夾)";
    if(!full)summary+="\n目前只有部分媒體授權；結果不涵蓋全手機。";
+   if(scanned.videoPrints>0)summary+=String.format(java.util.Locale.US,"\n影片取樣 %d 支，共 %.0f 秒（平均每支 %.1f 秒）",scanned.videoPrints,scanned.videoPrintMs/1000.0,scanned.videoPrintMs/1000.0/scanned.videoPrints);
    if(scanned.unreadable>0)summary+="\n讀取／解碼失敗 "+scanned.unreadable+" 次";
    if(scanned.faceFailures>0)summary+="\n人物分析失敗 "+scanned.faceFailures+" 個畫面";
    if(!scanned.faceError.isEmpty())summary+="\n"+scanned.faceError;

@@ -15,10 +15,11 @@ public class Eval {
  static double overlap(String x,String y){double o=0;for(double[] a:truth.get(x))for(double[] b:truth.get(y))if(a[0]==b[0])o=Math.max(o,Math.min(a[2],b[2])-Math.max(a[1],b[1]));return o;}
  static String run(String... cmd)throws Exception{Process p=new ProcessBuilder(cmd).redirectError(ProcessBuilder.Redirect.DISCARD).start();String s=new String(p.getInputStream().readAllBytes());p.waitFor();return s;}
  public static void main(String[] a)throws Exception{
-  String dir=a[0];int bits=Integer.parseInt(a[1]),minFrames=Integer.parseInt(a[2]),gapMs=Integer.parseInt(a[3]),binMs=Integer.parseInt(a[4]);String mode=a.length>5?a[5]:"key";
+  String dir=a[0];int bits=Integer.parseInt(a[1]),minFrames=Integer.parseInt(a[2]),gapMs0=Integer.parseInt(a[3]),binMs=Integer.parseInt(a[4]);String mode=a.length>5?a[5]:"key";
   List<String> names=new ArrayList<>(truth.keySet());List<VideoPrint.Print> prints=new ArrayList<>();
   File cache=new File(dir,".cache");cache.mkdirs();
   for(String n:names){
+   int gapMs=gapMs0;
    File f=new File(dir,n);
    String[] wh=run("ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=width,height","-of","csv=p=0",f.getPath()).trim().split(",");
    int w=Integer.parseInt(wh[0]),h=Integer.parseInt(wh[1]);
@@ -29,14 +30,15 @@ public class Eval {
    }
    String[] ts=Files.readString(times.toPath()).trim().split("\\s+");
    double dur=Double.parseDouble(run("ffprobe","-v","error","-show_entries","format=duration","-of","csv=p=0",f.getPath()).trim());
-   boolean grid=mode.startsWith("grid")||(mode.startsWith("hybrid")&&dur/ts.length>2.0);
+   if(mode.startsWith("device")){gapMs=dur<=300?1000:dur<=1800?2000:(int)Math.max(3000,dur*1000/1200);}
+   boolean grid=mode.startsWith("grid")||(mode.startsWith("hybrid")&&dur/ts.length>2.0)||(mode.startsWith("device")&&dur/Math.min(ts.length,dur*1000/gapMs)>gapMs/1000.0+1.0);
    if(grid){
-    int fps=Integer.parseInt(mode.replaceAll("[a-z]",""));
+    int fps=mode.startsWith("device")?1:Integer.parseInt(mode.replaceAll("[a-z]",""));
     File graw=new File(cache,n+".grid"+fps);
     if(!graw.exists())new ProcessBuilder("ffmpeg","-v","error","-i",f.getPath(),"-vf","fps="+fps+":round=near","-f","rawvideo","-pix_fmt","gray","-y",graw.getPath()).inheritIO().start().waitFor();
     byte[] gall=Files.readAllBytes(graw.toPath());int gf=gall.length/(w*h);
     VideoPrint.Builder gb=new VideoPrint.Builder();
-    for(int i=0;i<gf;i++){Long hv=VideoPrint.hashLuma(gall,i*w*h,w,h,w,1);if(hv!=null)gb.add(i*1000L/fps,hv);}
+    for(int i=0;i<gf;i+=(mode.startsWith("device")?gapMs/1000:1)){Long hv=VideoPrint.hashLuma(gall,i*w*h,w,h,w,1);if(hv!=null)gb.add(i*1000L/fps,hv);}
     prints.add(gb.build());System.out.printf("%-34s GRID frames=%d hashed=%d (avg key gap %.1fs)%n",n,gf,gb.size(),dur/ts.length);continue;
    }
    byte[] all=Files.readAllBytes(raw.toPath());int frames=all.length/(w*h);
@@ -58,6 +60,6 @@ public class Eval {
    String tag=o>=3?"TP":o>0?"OK?":"FP";if(o>=3)tp++;else if(o<=0)fp++;
    System.out.printf("%-3s %-30s %-30s frames=%-4d A %.0f-%.0fs B %.0f-%.0fs (truth overlap %.0fs)%n",tag,x,y,m.frames,m.startA/1000.0,m.endA/1000.0,m.startB/1000.0,m.endB/1000.0,o);}
   for(int i=0;i<names.size();i++)for(int j=i+1;j<names.size();j++){double o=overlap(names.get(i),names.get(j));if(o>=3&&!found.contains(names.get(i)+"|"+names.get(j))){fn++;System.out.printf("MISS %-30s %-30s overlap %.0fs%n",names.get(i),names.get(j),o);}}
-  System.out.printf("bits=%d minFrames=%d gap=%d bin=%d -> TP=%d FP=%d FN=%d  match time %.1f ms%n",bits,minFrames,gapMs,binMs,tp,fp,fn,(t1-t0)/1e6);
+  System.out.printf("bits=%d minFrames=%d gap=%d bin=%d -> TP=%d FP=%d FN=%d  match time %.1f ms%n",bits,minFrames,gapMs0,binMs,tp,fp,fn,(t1-t0)/1e6);
  }
 }

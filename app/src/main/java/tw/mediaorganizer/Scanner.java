@@ -31,6 +31,8 @@ final class Scanner {
   final List<Item> all=new ArrayList<>();
   final List<Group> exact=new ArrayList<>(),similar=new ArrayList<>(),people=new ArrayList<>(),partial=new ArrayList<>();
   int unreadable,faceFailures;String faceError="";
+  /** 影片取樣的支數與總耗時（毫秒），顯示在完成摘要，方便判斷速度。 */
+  int videoPrints;long videoPrintMs;
   synchronized Result snapshot(){
    Result copy=new Result();
    copy.all.addAll(all);
@@ -41,6 +43,7 @@ final class Scanner {
    copy.unreadable=unreadable;
    copy.faceFailures=faceFailures;
    copy.faceError=faceError;
+   copy.videoPrints=videoPrints;copy.videoPrintMs=videoPrintMs;
    return copy;
   }
  }
@@ -80,7 +83,8 @@ final class Scanner {
    int total;synchronized(result){total=result.all.size();}
    for(i=0;i<total;i++){
     check(result);Item item;synchronized(result){item=result.all.get(i);}
-    progress.report("分析 "+(i+1)+" / "+total+" · "+item.name);
+    label="分析 "+(i+1)+" / "+total+" · "+item.name;
+    progress.report(label);
     try{
      analyze(item,engine,result);
      if(item.signatures!=null){
@@ -196,6 +200,7 @@ final class Scanner {
    if(in==null)throw new IOException();byte[] buffer=new byte[262144];int count;while((count=in.read(buffer))!=-1){check(result);digest.update(buffer,0,count);}}
   StringBuilder s=new StringBuilder();for(byte b:digest.digest())s.append(String.format(Locale.US,"%02x",b&255));return s.toString();
  }
+ private String label="";
  private void analyze(Item item,FaceEngine engine,Result result)throws Exception{
   if(!item.video){Bitmap bitmap=ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.getContentResolver(),item.uri),(decoder,info,source)->{int w=info.getSize().getWidth(),h=info.getSize().getHeight();float scale=Math.min(1f,640f/Math.max(w,h));decoder.setTargetSize(Math.max(1,(int)(w*scale)),Math.max(1,(int)(h*scale)));decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);});
    try{item.thumb=writeThumb(bitmap,"photo");item.signatures=new Similarity.Signature[]{signature(bitmap)};faces(item,bitmap,engine,result);}finally{bitmap.recycle();}
@@ -210,14 +215,17 @@ final class Scanner {
      if(item.duration<=0)throw new IOException("影片時長不可讀");
      for(int n=0;n<samples;n++){
       check(result);long time=(long)(item.duration*1000*(n+.5)/samples);
+      if(samples>1)progress.report(label+" · 人物取樣 "+(n+1)+"/"+samples);
       Bitmap frame=retriever.getScaledFrameAtTime(time,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,640,640);
       if(frame!=null){try{if(item.thumb==null)item.thumb=writeThumb(frame,"video");faces(item,frame,engine,result);}finally{frame.recycle();}}
      }
     }finally{retriever.release();}
    }
    long started=System.currentTimeMillis();
-   VideoFingerprinter printer=new VideoFingerprinter(context,()->check(result));
+   final String base=label;
+   VideoFingerprinter printer=new VideoFingerprinter(context,()->check(result),(stage,pct)->progress.report(base+" · 影片取樣 "+pct+"%（"+stage+"）"));
    item.print=printer.extract(item.uri,item.duration);
+   synchronized(result){result.videoPrints++;result.videoPrintMs+=System.currentTimeMillis()-started;}
    android.util.Log.i("MediaOrganizer","video print "+item.name+" mode="+printer.lastMode+" frames="+(item.print==null?0:item.print.size())+" duration="+item.duration+"ms took="+(System.currentTimeMillis()-started)+"ms");
   }
  }

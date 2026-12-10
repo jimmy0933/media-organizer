@@ -19,20 +19,40 @@ import java.util.*;
  */
 final class VideoFingerprinter {
  interface Check {void check()throws InterruptedException;}
+ /** 單支影片的取樣進度（0–100）。 */
+ interface Progress {void update(String stage,int percent);}
 
- static final long MIN_GAP_US=1_000_000L;
- static final double DENSE_KEYFRAME_SEC=2.0;
- static final int MAX_FRAMES=7200;
+ static final int MAX_FRAMES=3600;
+ /** 逐格解碼最多花多久；超過就把剩下的部分改成只解碼關鍵影格。 */
+ static final long SEQUENTIAL_MAX_MS=60_000;
+ /** 備援方式（MediaMetadataRetriever）最多花多久、取幾張。 */
+ static final long RETRIEVER_MAX_MS=30_000;static final int RETRIEVER_MAX_FRAMES=150;
  private static final long TIMEOUT_US=10_000;
  /** 連續這麼多輪（每輪最多約 20 毫秒）沒有任何進度就視為解碼器卡住。 */
  private static final int STALL_LIMIT=500;
 
  private final Context context;
  private final Check check;
+ private final Progress progress;
+ private long lastReport;
  /** 最後一次使用的取樣方式，供除錯與測試記錄。 */
  String lastMode="";
 
- VideoFingerprinter(Context c,Check k){context=c;check=k;}
+ VideoFingerprinter(Context c,Check k,Progress p){context=c;check=k;progress=p;}
+
+ /** 取樣間隔：5 分鐘內每秒一張，30 分鐘內每 2 秒一張，更長的影片最多約 1200 張。 */
+ static long gapUs(long durationUs){
+  if(durationUs<=5*60_000_000L)return 1_000_000L;
+  if(durationUs<=30*60_000_000L)return 2_000_000L;
+  return Math.max(3_000_000L,durationUs/1200);
+ }
+ private void report(String stage,long posUs,long durationUs){
+  if(progress==null||durationUs<=0)return;
+  long now=System.currentTimeMillis();
+  if(now-lastReport<500)return;
+  lastReport=now;
+  progress.update(stage,(int)Math.max(0,Math.min(99,posUs*100/durationUs)));
+ }
 
  VideoPrint.Print extract(Uri uri,long durationMs)throws InterruptedException{
   try{
@@ -59,22 +79,25 @@ final class VideoFingerprinter {
    ex.selectTrack(track);
    long durationUs=format.containsKey(MediaFormat.KEY_DURATION)?format.getLong(MediaFormat.KEY_DURATION):durationMs*1000L;
    if(durationUs<=0)durationUs=durationMs*1000L;
-   long stepUs=Math.max(MIN_GAP_US,durationUs/MAX_FRAMES);
+   long stepUs=gapUs(durationUs);
 
-   // 1. 以 NEXT_SYNC 跳躍列出關鍵影格（每秒最多一張），判斷關鍵影格密度
+   // 1. 列出關鍵影格（間隔至少 stepUs），判斷關鍵影格密度
    List<Long> keys=new ArrayList<>();
    long t=0,prev=-1;
-   while(keys.size()<=MAX_FRAMES){
+   while(keys.size()<MAX_FRAMES){
     check.check();
     ex.seekTo(t,MediaExtractor.SEEK_TO_NEXT_SYNC);
     long s=ex.getSampleTime();
-    if(s<0||s<=prev)break;
+    // 部分機型的解析器把 NEXT_SYNC 當成 PREVIOUS_SYNC：自己往後找到下一個關鍵影格
+    int guard=0;
+    while(s>=0&&(s<t||(ex.getSampleFlags()&MediaExtractor.SAMPLE_FLAG_SYNC)==0)&&guard++<5000){ex.advance();s=ex.getSampleTime();}
+    if(s<0||s<=prev||(ex.getSampleFlags()&MediaExtractor.SAMPLE_FLAG_SYNC)==0)break;
     keys.add(s);prev=s;t=s+stepUs;
     if(durationUs>0&&t>durationUs)break;
    }
    if(keys.isEmpty())return null;
    double spanSec=Math.max(durationUs,keys.get(keys.size()-1))/1e6;
-   boolean keyOnly=keys.size()>1&&spanSec/keys.size()<=DENSE_KEYFRAME_SEC;
+   boolean keyOnly=keys.size()>1&&spanSec/keys.size()<=stepUs/1e6+1.0;
 
    String mime=format.getString(MediaFormat.KEY_MIME);
    codec=MediaCodec.createDecoderByType(mime);
@@ -88,18 +111,18 @@ final class VideoFingerprinter {
     codec.configure(format,null,null,0);
    }
    codec.start();
-   lastMode=keyOnly?"keyframes":"sequential";
+   lastMode=(keyOnly?"keyframes":"sequential")+" keys="+keys.size()+" step="+stepUs/1000+"ms";
    VideoPrint.Builder out=new VideoPrint.Builder();
-   if(keyOnly)decodeKeyframes(ex,codec,keys,out);
+   if(keyOnly)decodeKeyframes(ex,codec,keys,out,durationUs);
    else{
-    // 逐格解碼有時間預算；超過就把剩下的部分改成只解碼關鍵影格
-    long budgetMs=90_000+durationUs/1000/4;
-    long reached=decodeSequential(ex,codec,stepUs,out,System.currentTimeMillis()+budgetMs);
+    // 逐格解碼有時間上限；超過就把剩下的部分改成只解碼關鍵影格
+    long budgetMs=Math.min(SEQUENTIAL_MAX_MS,15_000+durationUs/1000/40);
+    long reached=decodeSequential(ex,codec,stepUs,out,System.currentTimeMillis()+budgetMs,durationUs);
     if(reached>=0){
      codec.flush();
      List<Long> rest=new ArrayList<>();for(long k:keys)if(k>reached)rest.add(k);
-     lastMode="sequential+keyframes";
-     decodeKeyframes(ex,codec,rest,out);
+     lastMode+=" +keyframes-from="+reached/1000+"ms";
+     decodeKeyframes(ex,codec,rest,out,durationUs);
     }
    }
    return out.build();
@@ -110,7 +133,7 @@ final class VideoFingerprinter {
  }
 
  /** 只把關鍵影格送進解碼器。關鍵影格可獨立解碼，不需要中間的畫面。 */
- private void decodeKeyframes(MediaExtractor ex,MediaCodec codec,List<Long> keys,VideoPrint.Builder out)throws Exception{
+ private void decodeKeyframes(MediaExtractor ex,MediaCodec codec,List<Long> keys,VideoPrint.Builder out,long durationUs)throws Exception{
   MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
   int next=0,stall=0;boolean inputDone=false;
   while(true){
@@ -122,7 +145,9 @@ final class VideoFingerprinter {
      stall=0;
      if(next>=keys.size()){codec.queueInputBuffer(in,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);inputDone=true;}
      else{
-      ex.seekTo(keys.get(next++),MediaExtractor.SEEK_TO_CLOSEST_SYNC);
+      long key=keys.get(next++);
+      report("關鍵影格",key,durationUs);
+      ex.seekTo(key,MediaExtractor.SEEK_TO_CLOSEST_SYNC);
       ByteBuffer buf=codec.getInputBuffer(in);
       int size=ex.readSampleData(buf,0);
       if(size<0){codec.queueInputBuffer(in,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);inputDone=true;}
@@ -145,7 +170,7 @@ final class VideoFingerprinter {
   * 逐格解碼（關鍵影格稀疏時），每 stepUs 取一張計算指紋，其餘畫面直接丟棄。
   * @return 正常解完回傳 -1；超過時間預算時回傳已解到的時間（微秒）
   */
- private long decodeSequential(MediaExtractor ex,MediaCodec codec,long stepUs,VideoPrint.Builder out,long deadline)throws Exception{
+ private long decodeSequential(MediaExtractor ex,MediaCodec codec,long stepUs,VideoPrint.Builder out,long deadline,long durationUs)throws Exception{
   ex.seekTo(0,MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
   MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
   long nextUs=0,lastPts=0;int stall=0;boolean inputDone=false;
@@ -172,7 +197,7 @@ final class VideoFingerprinter {
      hashOutput(codec,o,pts,out);
      nextUs=(pts/stepUs+1)*stepUs;
     }
-    if(!eos)lastPts=Math.max(lastPts,pts);
+    if(!eos){lastPts=Math.max(lastPts,pts);report("逐格",pts,durationUs);}
     codec.releaseOutputBuffer(o,false);
     if(eos)return -1;
    }
@@ -203,11 +228,13 @@ final class VideoFingerprinter {
   MediaMetadataRetriever r=new MediaMetadataRetriever();
   try{
    r.setDataSource(context,uri);
-   long stepMs=Math.max(2000,durationMs/600);
+   long stepMs=Math.max(2000,durationMs/RETRIEVER_MAX_FRAMES);
+   long deadline=System.currentTimeMillis()+RETRIEVER_MAX_MS;
    VideoPrint.Builder out=new VideoPrint.Builder();
    long last=Long.MIN_VALUE;int[] px=null;
-   for(long t=0;t<durationMs;t+=stepMs){
+   for(long t=0;t<durationMs&&System.currentTimeMillis()<deadline;t+=stepMs){
     check.check();
+    report("相容模式",t*1000,durationMs*1000);
     Bitmap frame=r.getScaledFrameAtTime(t*1000,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,192,192);
     if(frame==null)continue;
     try{
