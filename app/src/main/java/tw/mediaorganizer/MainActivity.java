@@ -161,7 +161,7 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
 
   status=text("授權後可掃描手機相簿。僅能讀取 Android 允許的檔案。",12);mainContent.addView(status);
   LinearLayout tabs=new LinearLayout(this);
-  tabs.setWeightSum(4);
+  tabs.setWeightSum(5);
   android.graphics.drawable.GradientDrawable tabBg = new android.graphics.drawable.GradientDrawable();
   tabBg.setColor(CARD);
   tabBg.setCornerRadius(dp(8));

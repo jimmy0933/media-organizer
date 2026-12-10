@@ -207,6 +207,9 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
 
    SUMMARY_GROUPS=$(grep -oP '\d+(?= 組影片共用片段)' window_dump_scan.xml | head -1 || true)
    echo "Shared-segment groups in summary: ${SUMMARY_GROUPS:-none}"
+   for tab in 重複 相似 影片 人物 全部; do
+      if ! grep -q "text=\"$tab\"" window_dump_scan.xml; then echo "ERROR: tab '$tab' not visible."; exit 1; fi
+   done
    tap_text "影片" window_dump_scan.xml
    sleep 3
    : > window_dump_videos.xml
