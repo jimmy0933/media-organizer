@@ -164,13 +164,21 @@ tap_text() {
 
 if [[ "$CRASH_FOUND" != "true" ]]; then
    echo "--- Video shared-segment scan ---"
-   timeout 10s adb -s emulator-5554 shell mkdir -p /sdcard/Movies/mo_smoke
+   MO_DIR=/storage/emulated/0/Movies/mo_smoke
+   timeout 10s adb -s emulator-5554 shell mkdir -p "$MO_DIR"
+   rescan_videos() {
+      for f in tests/fixtures/videos/*.mp4; do
+         timeout 10s adb -s emulator-5554 shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE \
+            -d "file://$MO_DIR/$(basename "$f")" >/dev/null 2>&1 || true
+      done
+      timeout 30s adb -s emulator-5554 shell content call --uri content://media --method scan_volume --arg external_primary >/dev/null 2>&1 || true
+   }
    for f in tests/fixtures/videos/*.mp4; do
-      timeout 60s adb -s emulator-5554 push "$f" /sdcard/Movies/mo_smoke/ >/dev/null
-      timeout 10s adb -s emulator-5554 shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE \
-         -d "file:///sdcard/Movies/mo_smoke/$(basename "$f")" >/dev/null 2>&1 || true
+      # 先推到暫存區，再以 shell 複製到共用儲存空間：寫入經過 FUSE，關檔時 MediaProvider 會自動掃描
+      timeout 60s adb -s emulator-5554 push "$f" /data/local/tmp/ >/dev/null
+      timeout 30s adb -s emulator-5554 shell cp "/data/local/tmp/$(basename "$f")" "$MO_DIR/"
    done
-   timeout 30s adb -s emulator-5554 shell content call --uri content://media --method scan_volume --arg external_primary >/dev/null 2>&1 || true
+   rescan_videos
    # 等系統媒體掃描器讀完檔案（長度、大小都有值）；app 只會列出大小大於 0 的檔案
    VIDEO_ROWS=0
    for attempt in $(seq 1 40); do
@@ -178,13 +186,7 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
          --projection _display_name:_size:duration > "$DIAG_DIR/mediastore_api${API_LEVEL}.txt" 2>&1 || true
       VIDEO_ROWS=$(grep "mo_" "$DIAG_DIR/mediastore_api${API_LEVEL}.txt" | grep -E "_size=[1-9]" | grep -cE "duration=[1-9]" || true)
       [ "$VIDEO_ROWS" -ge 5 ] && break
-      if [ $((attempt % 5)) -eq 0 ]; then
-         for f in tests/fixtures/videos/*.mp4; do
-            timeout 10s adb -s emulator-5554 shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE \
-               -d "file:///sdcard/Movies/mo_smoke/$(basename "$f")" >/dev/null 2>&1 || true
-         done
-         timeout 30s adb -s emulator-5554 shell content call --uri content://media --method scan_volume --arg external_primary >/dev/null 2>&1 || true
-      fi
+      if [ $((attempt % 5)) -eq 0 ]; then rescan_videos; fi
       sleep 3
    done
    cat "$DIAG_DIR/mediastore_api${API_LEVEL}.txt"
