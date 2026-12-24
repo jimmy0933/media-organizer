@@ -111,6 +111,58 @@ public class VideoPrintTest {
   System.out.println("  300k frames matched in "+ms+" ms");
   check(big.isEmpty()&&ms<10000,"large library matched quickly without false matches");
 
+  // ---- 左右翻轉、旋轉 ----
+  byte[] flip=new byte[base.length];for(int y=0;y<360;y++)for(int x=0;x<640;x++)flip[y*640+x]=base[y*640+639-x];
+  check(dist(VideoPrint.mirror(h0),hash(flip,640,360))<=6,"mirrored hash predicts flipped frame");
+  byte[] turned=new byte[base.length]; // 逆時針躺著存放：順時針轉 90 度後等於 base
+  for(int y=0;y<360;y++)for(int x=0;x<640;x++)turned[(639-x)*360+y]=base[y*640+x];
+  check(dist(h0,VideoPrint.hashLuma(ByteBuffer.wrap(turned),0,360,640,360,1,90))<=2,"rotation 90 normalised");
+  check(dist(h0,VideoPrint.hashLuma(ByteBuffer.wrap(turned),0,360,640,360,1,0))>12,"unrotated frame would not match");
+  byte[] upside=new byte[base.length];for(int i=0;i<base.length;i++)upside[base.length-1-i]=base[i];
+  check(dist(h0,VideoPrint.hashLuma(ByteBuffer.wrap(upside),0,640,360,640,1,180))<=2,"rotation 180 normalised");
+  long[] fl=c.clone();for(int i=0;i<8;i++)fl[20+i]=VideoPrint.mirror(a[30+i]);
+  m=VideoPrint.find(Arrays.asList(print(a,0,1000),print(fl,0,1000)),10,3,1000,null);
+  check(m.size()==1&&m.get(0).mirrored&&m.get(0).startA==30000&&m.get(0).startB==20000,"flipped segment found");
+
+  // ---- 多段、散落、候選召回 ----
+  long[] mix=c.clone();for(int i=0;i<8;i++){mix[5+i]=a[60+i];mix[40+i]=a[10+i];}
+  m=VideoPrint.find(Arrays.asList(print(a,0,1000),print(mix,0,1000)),10,3,1000,null);
+  check(m.size()==1&&m.get(0).segments.size()==2&&m.get(0).frames==16,"two separate segments both reported");
+  long[] far=new long[120];for(int i=0;i<120;i++)far[i]=r.nextLong();far[5]=a[5];far[45]=a[45];far[100]=a[100];
+  check(VideoPrint.find(Arrays.asList(print(a,0,1000),print(far,0,1000)),10,3,1000,null).isEmpty(),"scattered coincidences rejected");
+  long[] noisy=c.clone();for(int i=0;i<4;i++)noisy[10+i]=a[20+i]^0x0007000300070003L; // 10 位元分散在四個區塊
+  check(VideoPrint.find(Arrays.asList(print(a,0,1000),print(noisy,0,1000)),10,3,1000,null).size()==1,"evenly spread bit errors still found");
+  long[] weak=c.clone();for(int i=0;i<3;i++)weak[10+i]=a[20+i]^0x0007000F00070003L;
+  check(VideoPrint.find(Arrays.asList(print(a,0,1000),print(weak,0,1000)),12,3,1000,null).isEmpty(),"borderline loose match needs more frames");
+  weak[13]=a[23]^0x0007000F00070003L;
+  check(VideoPrint.find(Arrays.asList(print(a,0,1000),print(weak,0,1000)),12,3,1000,null).size()==1,"loose match accepted with one more frame");
+
+  // ---- 包含關係與可勾選刪除 ----
+  VideoPrint.Print full=print(a,0,1000),cut=print(Arrays.copyOfRange(a,30,70),0,1000);
+  m=VideoPrint.find(Arrays.asList(full,cut),10,3,1000,null);
+  check(VideoPrint.contained(m.get(0),true,cut,full,40000),"trimmed clip is inside the full video");
+  check(!VideoPrint.contained(m.get(0),false,full,cut,120000),"full video is not inside the clip");
+  VideoPrint.Print half=print(mix,0,1000);
+  m=VideoPrint.find(Arrays.asList(full,half),10,3,1000,null);
+  check(!VideoPrint.contained(m.get(0),true,half,full,80000),"partly shared video is not contained");
+  long[] hole=Arrays.copyOfRange(a,30,70);for(int i=15;i<25;i++)hole[i]=r.nextLong();
+  m=VideoPrint.find(Arrays.asList(full,print(hole,0,1000)),10,3,1000,null);
+  check(!VideoPrint.contained(m.get(0),true,print(hole,0,1000),full,40000),"clip with replaced middle is not contained");
+  check(!VideoPrint.contained(VideoPrint.find(Arrays.asList(full,cut),10,3,1000,null).get(0),true,cut,full,60000),"unsampled tail is not contained");
+
+  boolean[] none=new boolean[3];
+  check(Arrays.equals(VideoPrint.redundant(new int[]{0,1,2},none,new int[][]{{1,0}}),new boolean[]{false,true,false}),"only contained video picked");
+  check(Arrays.equals(VideoPrint.redundant(new int[]{0,1,2},none,new int[][]{{0,1},{1,0},{1,2},{2,1}}),new boolean[]{false,true,false}),"chain keeps a container for every pick");
+  check(Arrays.equals(VideoPrint.redundant(new int[]{0,1,2},new boolean[]{true,false,false},new int[][]{{1,0}}),new boolean[3]),"nothing picked once its container is gone");
+
+  // ---- 記憶體：大量共用片頭、大量靜止畫面 ----
+  long[] intro=new long[10];for(int i=0;i<10;i++)intro[i]=r.nextLong();
+  many.clear();for(int v=0;v<800;v++){long[] x=new long[60];for(int i=0;i<60;i++)x[i]=i<10?intro[i]:r.nextLong();many.add(print(x,0,1000));}
+  check(VideoPrint.find(many,10,3,1000,null).size()==800*799/2,"800 videos sharing an intro");
+  many.clear();for(int v=0;v<400;v++){long[] x=new long[300];for(int i=0;i<300;i++)x[i]=still^(1L<<r.nextInt(64));many.add(print(x,0,1000));}
+  t0=System.nanoTime();check(VideoPrint.find(many,10,3,1000,null).isEmpty(),"400 static videos handled");
+  System.out.println("  static library in "+(System.nanoTime()-t0)/1_000_000+" ms");
+
   System.out.println(checks+" video print checks passed");
  }
 }

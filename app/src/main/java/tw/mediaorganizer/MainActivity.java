@@ -29,8 +29,7 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
  private final ExecutorService fileWorker=Executors.newSingleThreadExecutor();
  private volatile boolean dead,busy;private Scanner.Result result;
  private final LinkedHashSet<Scanner.Item> selected=new LinkedHashSet<>();private int mode=0,limit=20;
- private final Set<Scanner.Group> expandedGroups = new HashSet<>();
- private long lastProgress;
+ private final Set<Object> expandedGroups = new HashSet<>();
  private tw.mediaorganizer.OperationController op() { return tw.mediaorganizer.OperationController.getInstance(); }
 
  private final Set<String> sourceFilters=new TreeSet<>();
@@ -337,8 +336,6 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
   final int setting=strictness.getSelectedItemPosition();
   final int mediaType=mediaTypeSpinner.getSelectedItemPosition();
   final Set<String> snapshotFilters=new HashSet<>(sourceFilters);
-  lastProgress=0;
-
   resultGeneration = ScanService.startScanJob(this, isBgScan, faces, setting, mediaType, snapshotFilters);
  }
 
@@ -369,12 +366,7 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
  }
 
  public void onProgress(String s){
-  ui(()->{
-   long now=System.currentTimeMillis();
-   if(now-lastProgress<250)return;
-   lastProgress=now;
-   status.setText(s);
-  });
+  ui(()->{if(busy)status.setText(s);});
  }
 
  public void onPartialResult(Scanner.Result partial, long generation){
@@ -392,16 +384,17 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
    if(generation<resultGeneration)return;
    resultGeneration=generation;
    result=scanned;
-   saveScanCache(scanned);
    int mediaType=mediaTypeSpinner.getSelectedItemPosition();
    boolean full=Build.VERSION.SDK_INT<33||((mediaType!=2?permission("android.permission.READ_MEDIA_IMAGES"):true)&&(mediaType!=1?permission("android.permission.READ_MEDIA_VIDEO"):true));
    String summary="完成 · "+scanned.all.size()+" 個檔案 · "+scanned.exact.size()+" 組重複 · "+scanned.similar.size()+" 組相似 · "+scanned.partial.size()+" 組影片共用片段 · "+scanned.people.size()+" 組人物";
    if(!sourceFilters.isEmpty())summary+=" (來源: 已選 "+sourceFilters.size()+" 個資料夾)";
+   if(scanned.reused>0)summary+="\n沿用上次分析 "+scanned.reused+" 個，重新分析 "+Math.max(0,scanned.all.size()-scanned.reused)+" 個";
    if(!full)summary+="\n目前只有部分媒體授權；結果不涵蓋全手機。";
    if(scanned.videoPrints>0)summary+=String.format(java.util.Locale.US,"\n影片取樣 %d 支，共 %.0f 秒（平均每支 %.1f 秒）",scanned.videoPrints,scanned.videoPrintMs/1000.0,scanned.videoPrintMs/1000.0/scanned.videoPrints);
    if(scanned.unreadable>0)summary+="\n讀取／解碼失敗 "+scanned.unreadable+" 次";
    if(scanned.faceFailures>0)summary+="\n人物分析失敗 "+scanned.faceFailures+" 個畫面";
    if(!scanned.faceError.isEmpty())summary+="\n"+scanned.faceError;
+   if(!scanned.videoError.isEmpty())summary+="\n"+scanned.videoError;
    status.setText(summary);
    render();
   });
@@ -412,7 +405,6 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
    setBusy(false); if (cancel != null) cancel.setVisibility(View.GONE);
    if(generation<resultGeneration)return;
    resultGeneration=generation;
-   if(result!=null)saveScanCache(result);
    status.setText(message);
    render();
   });
@@ -423,7 +415,7 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
  private class ListItem {
      int type; Scanner.Group group; Scanner.Item item;
      String text; boolean checked;
-     String thumbPath; boolean video;
+     String thumbPath, note; boolean video;
      ListItem(int t, Scanner.Group g, Scanner.Item i, String s, boolean c) {
          type = t; group = g; item = i; text = s; checked = c;
          if (i != null) {
@@ -442,7 +434,8 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
                  ListItem oldItem = data.get(o), newItem = newData.get(n);
                  if (oldItem.type != newItem.type) return false;
                  if (oldItem.type == 2) return oldItem.item.uri.equals(newItem.item.uri);
-                 if (oldItem.type == 1) return oldItem.group == newItem.group;
+                 if (oldItem.type == 1) return oldItem.group.key.equals(newItem.group.key);
+                 if (oldItem.type == 4) return oldItem.group.key.equals(newItem.group.key);
                  return oldItem.text.equals(newItem.text);
              }
                          public boolean areContentsTheSame(int o, int n) {
@@ -453,8 +446,10 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
                      boolean sameContent = oldItem.item.uri.equals(newItem.item.uri) &&
                                            oldItem.item.name.equals(newItem.item.name) &&
                                            oldItem.item.path.equals(newItem.item.path);
-                     return oldItem.checked == newItem.checked && oldItem.video == newItem.video && sameThumb && sameContent;
+                     return oldItem.checked == newItem.checked && oldItem.video == newItem.video && sameThumb && sameContent && Objects.equals(oldItem.note, newItem.note);
                  }
+                 // 按鈕綁著群組內容：掃描中群組有增減時要重新綁定，否則會用到舊的成員
+                 if (oldItem.type == 1) return oldItem.group == newItem.group || (oldItem.group.title.equals(newItem.group.title) && oldItem.group.items.equals(newItem.group.items) && oldItem.group.inside.size() == newItem.group.inside.size());
                  return true;
              }
          });
@@ -532,7 +527,7 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
              t.setOnClickListener(null);
              if (item.type == 4) {
                  t.setOnClickListener(v -> {
-                     expandedGroups.add(item.group);
+                     expandedGroups.add(item.group.key);
                      render();
                  });
              } else if (item.type == 5) {
@@ -547,10 +542,16 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
              ImageView face = v.findViewById(102); TextView faceLabel = v.findViewById(103);
              if (mode == 2 && item.group.face != null) {
                  face.setVisibility(View.VISIBLE); faceLabel.setVisibility(View.VISIBLE);
-                 face.setImageBitmap(BitmapFactory.decodeFile(item.group.face.getPath()));
-             } else { face.setVisibility(View.GONE); faceLabel.setVisibility(View.GONE); }
+                 loadFace(face, item.group.face);
+             } else { face.setTag(null); face.setVisibility(View.GONE); faceLabel.setVisibility(View.GONE); }
+             ((Button)v.findViewById(104)).setText(mode==4 ? "選取整支重複的" : "選取其餘項目");
              v.findViewById(104).setOnClickListener(btn -> {
-                 if(mode==3){selected.addAll(item.group.items);}
+                 if(mode==4){
+                     Set<Scanner.Item> extra=redundantVideos(item.group);
+                     if(extra.isEmpty())Toast.makeText(MainActivity.this,"這組影片只有部分相同，沒有可以安全勾選的項目",Toast.LENGTH_LONG).show();
+                     selected.addAll(extra);
+                 }
+                 else if(mode==3){selected.addAll(item.group.items);}
                  else if(!item.group.items.isEmpty()){
                      List<Scanner.Item> active = new ArrayList<>();
                      for(Scanner.Item i : item.group.items) if(!i.removed) active.add(i);
@@ -587,7 +588,7 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
              }
              thumb.setOnClickListener(img -> preview(item.item));
              TextView label = v.findViewById(203);
-             String textLabel = item.item.name + "\n" + format(item.item.size) + (item.item.video ? " · " + item.item.duration / 1000 + " 秒" : "") + "\n" + item.item.path;
+             String textLabel = item.item.name + "\n" + (item.note != null ? item.note + " · " : "") + format(item.item.size) + (item.item.video ? " · " + item.item.duration / 1000 + " 秒" : "") + "\n" + item.item.path;
 
 
              label.setText(textLabel);
@@ -619,7 +620,7 @@ public int getItemCount() { return data.size(); }
       if (adapter != null) adapter.update(newData); return;
   }
   List<Scanner.Group> groups=mode==0?result.exact:mode==1?result.similar:mode==4?result.partial:result.people;
-  if(mode==3){groups=new ArrayList<>();for(Scanner.Item item:result.all)if(!item.removed){Scanner.Group g=new Scanner.Group(item.video?"影片":"照片");g.items.add(item);groups.add(g);}}
+  if(mode==3){groups=new ArrayList<>();for(Scanner.Item item:result.all)if(!item.removed){if(groups.size()>limit)break;Scanner.Group g=new Scanner.Group(item.video?"影片":"照片");g.key=item;g.items.add(item);groups.add(g);}}
   int displayed=0;
   for(Scanner.Group group:groups){
       List<Scanner.Item> active=new ArrayList<>();for(Scanner.Item item:group.items)if(!item.removed)active.add(item);
@@ -627,10 +628,12 @@ public int getItemCount() { return data.size(); }
       if(displayed++>=limit)break;
       newData.add(new ListItem(1, group, null, null, false));
       int count=0;
-      boolean expand = expandedGroups.contains(group);
+      boolean expand = expandedGroups.contains(group.key);
       for(Scanner.Item item:active){
           if(!expand && count++>=12){newData.add(new ListItem(4, group, null, "大型群組：先顯示 12 個，點擊展開此群組全部檔案。", false));break;}
-          newData.add(new ListItem(2, group, item, null, selected.contains(item)));
+          ListItem row = new ListItem(2, group, item, null, selected.contains(item));
+          if(mode==4)for(Scanner.Item[] pair:group.inside)if(pair[0]==item&&!pair[1].removed){row.note="內容全在「"+pair[1].name+"」裡";break;}
+          newData.add(row);
       }
   }
   if(displayed>limit) newData.add(new ListItem(5, null, null, "顯示更多群組...", false));
@@ -638,6 +641,31 @@ public int getItemCount() { return data.size(); }
       newData.add(new ListItem(3, null, null, mode==4?"沒有共用片段的影片。兩支影片要有約 3 秒以上相同的畫面才會列出；檔案完全相同的在「重複」。":mode==2?"沒有跨檔案的人物群組。需有清楚正面人臉；人物分析選項須在掃描前啟用。":"此分類尚無符合項目，請嘗試查看其他分類。", false));
   }
   if (adapter != null) adapter.update(newData);
+ }
+ /** 可以安全刪除的影片：內容整支都在另一支留下來的影片裡。優先保留較長、檔案較大的。 */
+ private Set<Scanner.Item> redundantVideos(Scanner.Group group){
+  List<Scanner.Item> items=new ArrayList<>(group.items);
+  Map<Scanner.Item,Integer> at=new HashMap<>();for(int i=0;i<items.size();i++)at.put(items.get(i),i);
+  boolean[] blocked=new boolean[items.size()];for(int i=0;i<blocked.length;i++)blocked[i]=items.get(i).removed||selected.contains(items.get(i));
+  List<Integer> order=new ArrayList<>();for(int i=0;i<items.size();i++)order.add(i);
+  // 長度差不到 1 秒視為一樣長，保留檔案較大（通常畫質較好）的
+  Collections.sort(order,(x,y)->{Scanner.Item a=items.get(x),b=items.get(y);long da=a.duration/1000,db=b.duration/1000;return da!=db?Long.compare(db,da):Long.compare(b.size,a.size);});
+  int[] o=new int[order.size()];for(int i=0;i<o.length;i++)o[i]=order.get(i);
+  List<int[]> inside=new ArrayList<>();
+  for(Scanner.Item[] p:group.inside){Integer a=at.get(p[0]),b=at.get(p[1]);if(a!=null&&b!=null)inside.add(new int[]{a,b});}
+  boolean[] pick=VideoPrint.redundant(o,blocked,inside.toArray(new int[0][]));
+  Set<Scanner.Item> out=new LinkedHashSet<>();for(int i=0;i<pick.length;i++)if(pick[i])out.add(items.get(i));
+  return out;
+ }
+ private void loadFace(ImageView view,File file){
+  String path=file.getPath();view.setTag(path);
+  Bitmap cached=thumbCache.get(path);view.setImageBitmap(cached);
+  if(cached!=null)return;
+  op().getThumbWorker().execute(()->{
+   Bitmap b=smallThumb(file);if(b==null)return;
+   thumbCache.put(path,b);
+   ui(()->{if(path.equals(view.getTag()))view.setImageBitmap(b);});
+  });
  }
  private Bitmap smallThumb(File file){BitmapFactory.Options options=new BitmapFactory.Options();options.inSampleSize=1;return BitmapFactory.decodeFile(file.getPath(),options);}
  private View settingsScreen;
@@ -741,8 +769,8 @@ public int getItemCount() { return data.size(); }
   Button undoBtn = button("復原上次移動", this::undo);
   toolsCard.addView(undoBtn, new LinearLayout.LayoutParams(-1, dp(42)));
 
-  Button cacheBtn = button("清除縮圖快取", ()->{
-    selected.clear();result=null;clearThumbs();status.setText("縮圖快取已清除，請重新掃描。");render();
+  Button cacheBtn = button("清除縮圖與分析快取", ()->{
+    selected.clear();result=null;clearThumbs();thumbCache.evictAll();status.setText("快取已清除，下次掃描會從頭分析。");render();
   });
   LinearLayout.LayoutParams cacheBtnLp = new LinearLayout.LayoutParams(-1, dp(42));
   cacheBtnLp.setMargins(0, dp(12), 0, 0);
@@ -1058,7 +1086,7 @@ public int getItemCount() { return data.size(); }
    if(op().getOperationMoved()==0)restoreJournalBackup();else clearJournalBackup();
    saveScanCache(result);
   }else{
-   result=null;selected.clear();clearThumbs();
+   result=null;selected.clear();resultGeneration=ScanService.discardResult(this);
   }
   clearOpState();
   updateSelection();
@@ -1211,7 +1239,7 @@ public int getItemCount() { return data.size(); }
  }
  public synchronized void removeJournal(Uri uri)throws Exception{JSONArray a=readJournal(),next=new JSONArray();for(int i=0;i<a.length();i++)if(!a.getJSONObject(i).getString("uri").equals(uri.toString()))next.put(a.getJSONObject(i));writeJournal(next);}
  private void undo(){if(op().fileBusy()||busy)return;try{JSONArray a=readJournal();if(a.length()==0){status.setText("沒有可復原的移動紀錄。");return;}new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("復原上次移動").setMessage("將 "+a.length()+" 個紀錄移回原資料夾。同名檔會加識別碼；已不存在的檔案會列為失敗。").setNegativeButton("取消",null).setPositiveButton("復原",(d,w)->{try{op().setPending(new ArrayList<>());for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);MoveRecord r=new MoveRecord();r.uri=Uri.parse(o.getString("uri"));r.newPath=o.getString("path");r.newName=o.getString("name");op().getPending().add(r);}op().setUndoing(true);op().setOperationHasSuccess(false);op().setOperationMoved(0);op().setOperationFailed(0);op().setFileBusy(true);updateSelection();requestWrite();}catch(Exception e){status.setText("復原紀錄無法讀取。");}}).show();}catch(Exception e){status.setText("復原紀錄無法讀取。");}}
- private void help(){new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("使用說明與隱私").setMessage("1. 授權所有照片與影片後開始掃描。可篩選來源資料夾，或對全相簿掃描。\n2. 重複採 SHA-256；相似照片使用感知雜湊、色彩與比例；影片每秒取畫面指紋，兩支影片只要有一段內容相同就列在「影片」。\n3. 人物在手機內用 MobileFaceNet 比對抽樣人臉；分數不是準確率。正面清楚人臉效果較好。\n4. 掃描過程中即可即時勾選檔案進行『移到此資料夾』或『刪除』。\n5. 不自動刪除、不上傳、不在背景持續監控。\n6. 復原只保留上次移動批次。清快取只移除本程式縮圖，不動原照片／影片。").setPositiveButton("關閉",null).show();}
+ private void help(){new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("使用說明與隱私").setMessage("1. 授權所有照片與影片後開始掃描。可篩選來源資料夾，或對全相簿掃描。\n2. 重複採 SHA-256；相似照片使用感知雜湊、色彩與比例；影片每秒取畫面指紋，兩支影片只要有一段內容相同就列在「影片」。「選取整支重複的」只會勾選內容完全包含在另一支裡的影片。\n3. 人物在手機內用 MobileFaceNet 比對抽樣人臉；分數不是準確率。正面清楚人臉效果較好。\n4. 掃描過程中即可即時勾選檔案進行『移到此資料夾』或『刪除』。\n5. 不自動刪除、不上傳、不在背景持續監控。\n6. 復原只保留上次移動批次。沒變過的檔案重掃時沿用上次分析；清除快取會移除本程式的縮圖與分析結果，不動原照片／影片。").setPositiveButton("關閉",null).show();}
  private void clearThumbs(){resultGeneration = ScanService.clearCacheAsync(this);}
  private File cacheFile(){return new File(getFilesDir(),"scan-cache.json");}
  public void saveScanCache(Scanner.Result res){
@@ -1248,6 +1276,8 @@ public int getItemCount() { return data.size(); }
   for(int i=0;i<arr.length();i++){
    JSONObject o=arr.getJSONObject(i);Scanner.Group g=new Scanner.Group(o.optString("title",""));if(o.has("face"))g.face=new File(o.getString("face"));
    JSONArray items=o.getJSONArray("items");for(int j=0;j<items.length();j++){int idx=items.getInt(j);if(idx>=0&&idx<allItems.size())g.items.add(allItems.get(idx));}
+   JSONArray inside=o.optJSONArray("inside");
+   if(inside!=null)for(int j=0;j<inside.length();j++){JSONArray p=inside.getJSONArray(j);int a=p.getInt(0),b=p.getInt(1);if(a>=0&&b>=0&&a<allItems.size()&&b<allItems.size())g.inside.add(new Scanner.Item[]{allItems.get(a),allItems.get(b)});}
    list.add(g);
   }
   return list;

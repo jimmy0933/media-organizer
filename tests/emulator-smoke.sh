@@ -185,13 +185,13 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
       timeout 10s adb -s emulator-5554 shell content query --uri content://media/external/video/media \
          --projection _display_name:_size:duration > "$DIAG_DIR/mediastore_api${API_LEVEL}.txt" 2>&1 || true
       VIDEO_ROWS=$(grep "mo_" "$DIAG_DIR/mediastore_api${API_LEVEL}.txt" | grep -E "_size=[1-9]" | grep -cE "duration=[1-9]" || true)
-      [ "$VIDEO_ROWS" -ge 5 ] && break
+      [ "$VIDEO_ROWS" -ge 7 ] && break
       if [ $((attempt % 5)) -eq 0 ]; then rescan_videos; fi
       sleep 3
    done
    cat "$DIAG_DIR/mediastore_api${API_LEVEL}.txt"
    echo "MediaStore scanned $VIDEO_ROWS test videos"
-   if [ "$VIDEO_ROWS" -lt 5 ]; then echo "ERROR: test videos not scanned by MediaStore."; exit 1; fi
+   if [ "$VIDEO_ROWS" -lt 7 ]; then echo "ERROR: test videos not scanned by MediaStore."; exit 1; fi
 
    if [ "$API_LEVEL" -ge 33 ]; then
       timeout 10s adb -s emulator-5554 shell pm grant tw.mediaorganizer android.permission.READ_MEDIA_VIDEO
@@ -224,7 +224,7 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
    tap_text "影片" window_dump_scan.xml
    sleep 3
    : > window_dump_videos.xml
-   for page in 1 2 3; do
+   for page in 1 2 3 4 5; do
       dump_ui window_dump_page.xml
       cat window_dump_page.xml >> window_dump_videos.xml
       cp window_dump_page.xml "$DIAG_DIR/window_dump_videos_p${page}_api${API_LEVEL}.xml"
@@ -234,12 +234,61 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
       sleep 2
    done
    SEG_GROUPS=${SUMMARY_GROUPS:-0}
-   for name in mo_a_camera_like mo_b_reencoded_clip mo_c_hevc mo_d_compilation; do
+   for name in mo_a_camera_like mo_b_reencoded_clip mo_c_hevc mo_d_compilation mo_f_rotated mo_g_mirrored; do
       if ! grep -q "$name" window_dump_videos.xml; then echo "ERROR: $name missing from video groups."; exit 1; fi
    done
    if grep -q "mo_e_unrelated" window_dump_videos.xml; then echo "ERROR: unrelated video was grouped."; exit 1; fi
    if [ "$SEG_GROUPS" -ne 2 ]; then echo "ERROR: expected 2 shared-segment groups."; exit 1; fi
    echo "PASS: video shared-segment groups found."
+   # 直拍影片必須由系統解碼器取樣並轉正（不是靠備援方式碰巧對上）
+   if ! grep "mo_f_rotated" "$DIAG_DIR/video_prints_api${API_LEVEL}.txt" | grep -q "rot=90"; then echo "ERROR: rotated video not decoded with rotation."; exit 1; fi
+   if grep -q "retriever" "$DIAG_DIR/video_prints_api${API_LEVEL}.txt"; then echo "ERROR: decoder fell back to retriever."; exit 1; fi
+   if ! grep -q "左右翻轉" window_dump_videos.xml; then echo "ERROR: mirrored video not labelled."; exit 1; fi
+   # 只有完整包含在另一支裡的影片會標示：b、f 在 a 裡；合輯 d 只有一半相同，不可標示
+   for name in mo_b_reencoded_clip mo_f_rotated; do
+      if ! grep -oP "text=\"${name}[^\"]*" window_dump_videos.xml | grep -q "內容全在"; then echo "ERROR: $name not marked as contained."; exit 1; fi
+   done
+   for name in mo_a_camera_like mo_c_hevc mo_d_compilation mo_g_mirrored; do
+      if grep -oP "text=\"${name}[^\"]*" window_dump_videos.xml | grep -q "內容全在"; then echo "ERROR: $name wrongly marked as contained."; exit 1; fi
+   done
+   echo "PASS: containment, rotation and mirror handled."
+
+   # 逐頁按「選取整支重複的」：每組都按過後，只能勾到 b 和 f 兩支
+   for page in 1 2 3 4 5; do
+      timeout 10s adb -s emulator-5554 shell input swipe 540 700 540 1500 400 || true
+      sleep 1
+   done
+   for page in 1 2 3 4 5; do
+      dump_ui window_dump_page.xml
+      if grep -q 'text="選取整支重複的"' window_dump_page.xml; then tap_text "選取整支重複的" window_dump_page.xml; sleep 1; fi
+      timeout 10s adb -s emulator-5554 shell input swipe 540 1500 540 900 400 || true
+      sleep 1
+   done
+   dump_ui window_dump_page.xml
+   cp window_dump_page.xml "$DIAG_DIR/window_dump_selected_api${API_LEVEL}.xml"
+   timeout 10s adb -s emulator-5554 shell screencap -p /sdcard/screen.png || true
+   timeout 10s adb -s emulator-5554 pull /sdcard/screen.png "$DIAG_DIR/screen_selected_api${API_LEVEL}.png" || true
+   if ! grep -q '已選 2 個' window_dump_page.xml; then echo "ERROR: expected exactly 2 selected videos."; grep -oP 'text="已選[^"]*' window_dump_page.xml || true; exit 1; fi
+   echo "PASS: only fully contained videos selected."
+
+   # 重新啟動後再掃一次：全部沿用上次分析，結果相同
+   timeout 10s adb -s emulator-5554 shell am force-stop tw.mediaorganizer || true
+   timeout 10s adb -s emulator-5554 logcat -c || true
+   timeout 30s adb -s emulator-5554 shell am start -W tw.mediaorganizer/.MainActivity
+   sleep 6
+   dump_ui window_dump_rescan.xml
+   tap_text "開始掃描" window_dump_rescan.xml
+   RESCAN_DONE=false
+   for attempt in $(seq 1 20); do
+      sleep 3
+      dump_ui window_dump_rescan.xml || continue
+      if grep -q "完成 ·" window_dump_rescan.xml; then RESCAN_DONE=true; break; fi
+   done
+   cp window_dump_rescan.xml "$DIAG_DIR/window_dump_rescan_api${API_LEVEL}.xml"
+   if [[ "$RESCAN_DONE" != "true" ]]; then echo "ERROR: second scan did not finish."; exit 1; fi
+   if ! grep -q "重新分析 0 個" window_dump_rescan.xml; then echo "ERROR: second scan did not reuse analysis."; grep -oP 'text="完成[^"]*' window_dump_rescan.xml || true; exit 1; fi
+   if ! grep -q "2 組影片共用片段" window_dump_rescan.xml; then echo "ERROR: second scan gave different groups."; exit 1; fi
+   echo "PASS: second scan reused cached analysis."
 
    # 設定 → 複製診斷記錄
    dump_ui window_dump_main.xml

@@ -45,17 +45,18 @@ public class MainActivity {
 EOF
 
 # Compile stubs and pure logic files
-javac -d .test-classes .test-classes/Uri.java .test-classes/FaceEngine.java app/src/main/java/tw/mediaorganizer/Similarity.java app/src/main/java/tw/mediaorganizer/VideoPrint.java
+javac -d .test-classes .test-classes/Uri.java .test-classes/FaceEngine.java app/src/main/java/tw/mediaorganizer/Similarity.java app/src/main/java/tw/mediaorganizer/VideoPrint.java app/src/main/java/tw/mediaorganizer/AnalysisCache.java
 
 # Compile Scanner because it depends on Similarity
 javac -cp .test-classes -d .test-classes .test-classes/Scanner.java .test-classes/MainActivity.java
 
-javac -cp .test-classes -d .test-classes tests/SimilarityTest.java tests/VideoPrintTest.java tests/ScanAndDeleteTest.java
+javac -cp .test-classes -d .test-classes tests/SimilarityTest.java tests/VideoPrintTest.java tests/AnalysisCacheTest.java tests/ScanAndDeleteTest.java
 
 # Compile OperationState and test with the real org.json jar
 javac -cp ".test-classes:.test-classes/json-20231013.jar" -d .test-classes app/src/main/java/tw/mediaorganizer/OperationState.java app/src/main/java/tw/mediaorganizer/OperationController.java app/src/main/java/tw/mediaorganizer/OperationListener.java tests/FileOperationTest.java
 
 java -cp .test-classes tw.mediaorganizer.SimilarityTest
 java -cp .test-classes tw.mediaorganizer.VideoPrintTest
+java -cp .test-classes tw.mediaorganizer.AnalysisCacheTest
 java -cp .test-classes tw.mediaorganizer.ScanAndDeleteTest
 java -cp ".test-classes:.test-classes/json-20231013.jar" tw.mediaorganizer.FileOperationTest

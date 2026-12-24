@@ -9,6 +9,9 @@ import java.util.*;
 
 final class FaceEngine implements AutoCloseable {
  private final Interpreter model;
+ private final ByteBuffer input=ByteBuffer.allocateDirect(2*112*112*3*4).order(ByteOrder.nativeOrder());
+ private final int[] pixels=new int[112*112];
+ private final float[][] output=new float[2][192];
  FaceEngine(Context c)throws IOException{
   ByteArrayOutputStream out=new ByteArrayOutputStream();try(InputStream in=c.getAssets().open("mobilefacenet.tflite")){byte[] b=new byte[65536];int n;while((n=in.read(b))>0)out.write(b,0,n);}
   ByteBuffer bytes=ByteBuffer.allocateDirect(out.size()).order(ByteOrder.nativeOrder());bytes.put(out.toByteArray()).rewind();
@@ -22,6 +25,7 @@ final class FaceEngine implements AutoCloseable {
   Bitmap scaled=Bitmap.createScaledBitmap(original,w,h,true);Bitmap rgb=scaled.copy(Bitmap.Config.RGB_565,false);
   FaceDetector.Face[] detected=new FaceDetector.Face[6];
   int n=new FaceDetector(w,h,6).findFaces(rgb,detected);
+  List<Bitmap> crops=new ArrayList<>();
   for(int i=0;i<n;i++){
    FaceDetector.Face f=detected[i];if(f.confidence()<.5||f.eyesDistance()<12)continue;
    PointF mid=new PointF();f.getMidPoint(mid);float d=f.eyesDistance();
@@ -30,14 +34,26 @@ final class FaceEngine implements AutoCloseable {
    float left=mid.x-1.5f*d,top=mid.y-1.18f*d,right=mid.x+1.5f*d,bottom=mid.y+1.82f*d;
    if(left<0||top<0||right>w||bottom>h)continue;
    Bitmap face=Bitmap.createBitmap(112,112,Bitmap.Config.ARGB_8888);new Canvas(face).drawBitmap(scaled,transform,new Paint(Paint.FILTER_BITMAP_FLAG));
-   ByteBuffer input=ByteBuffer.allocateDirect(2*112*112*3*4).order(ByteOrder.nativeOrder());
-   int[] pixels=new int[112*112];face.getPixels(pixels,0,112,0,0,112,112);
-   for(int batch=0;batch<2;batch++)for(int p:pixels){input.putFloat((Color.red(p)-127.5f)/128f);input.putFloat((Color.green(p)-127.5f)/128f);input.putFloat((Color.blue(p)-127.5f)/128f);}input.rewind();
-   float[][] output=new float[2][192];model.run(input,output);
-   result.add(new FaceSample(output[0],face));
+   crops.add(face);
+  }
+  // 模型固定一次算兩張：兩張不同的臉一起送，落單時才重複同一張
+  for(int i=0;i<crops.size();i+=2){
+   Bitmap a=crops.get(i),b=i+1<crops.size()?crops.get(i+1):null;
+   input.rewind();fill(a);fill(b!=null?b:a);input.rewind();
+   model.run(input,output);
+   add(result,output[0],a);if(b!=null)add(result,output[1],b);
   }
   rgb.recycle();if(scaled!=original)scaled.recycle();return result;
  }
+ private void fill(Bitmap face){
+  face.getPixels(pixels,0,112,0,0,112,112);
+  for(int p:pixels){input.putFloat((Color.red(p)-127.5f)/128f);input.putFloat((Color.green(p)-127.5f)/128f);input.putFloat((Color.blue(p)-127.5f)/128f);}
+ }
+ private static void add(List<FaceSample> result,float[] raw,Bitmap face){
+  float[] v=Similarity.unit(raw);
+  if(v==null)face.recycle();else result.add(new FaceSample(v,face));
+ }
  public void close(){model.close();}
+ /** vector 已正規化成長度 1。 */
  static final class FaceSample {final float[] vector;Bitmap crop;File thumbnail;FaceSample(float[] v,Bitmap b){vector=v;crop=b;}}
 }

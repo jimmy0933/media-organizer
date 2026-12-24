@@ -50,7 +50,6 @@ public class ScanService extends Service {
     private static volatile boolean cancelled = false;
     private static volatile Scanner.Result currentSnapshot;
     private static volatile String currentStatus = "掃描中，可即時查看結果與進行處理…";
-    private static volatile long scanGeneration = 0;
     private static Context currentAppContext;
 
     private PowerManager.WakeLock wakeLock;
@@ -88,11 +87,6 @@ public class ScanService extends Service {
         currentSnapshot = null;
         currentStatus = "掃描中，可即時查看結果與進行處理…";
 
-        final long gen;
-        synchronized (CACHE_LOCK) {
-            gen = ++scanGeneration;
-        }
-
         Context appContext = context.getApplicationContext();
         currentAppContext = appContext;
 
@@ -105,18 +99,30 @@ public class ScanService extends Service {
 
         scanExecutor.execute(() -> {
             try {
-                performClearCache(appContext, currentScanGeneration);
+                removeLegacyThumbs(appContext);
                 Scanner scanner = new Scanner(appContext, new Scanner.Progress() {
                     @Override
                     public boolean cancelled() {
                         return cancelled;
                     }
 
+                    private long lastReport;
+
                     @Override
                     public void report(String s) {
                         currentStatus = s;
+                        // 沿用快取時每秒會跑過上千個檔案，畫面和通知不需要每個都更新
+                        long now = System.currentTimeMillis();
+                        if (now - lastReport < (isBgScan && activeListener == null ? 1000 : 250)) return;
+                        phase(s);
+                    }
+
+                    @Override
+                    public void phase(String s) {
+                        lastReport = System.currentTimeMillis();
+                        currentStatus = s;
                         if (isBgScan) {
-                            update(appContext, s);
+                            notifyProgress(appContext, s, lastReport);
                         }
                         ScanListener l = activeListener;
                         if (l != null) l.onProgress(s);
@@ -176,53 +182,46 @@ public class ScanService extends Service {
         return currentScanGeneration;
     }
 
-    private static void performClearCache(android.content.Context context, long generationToKeep) {
-        if (context == null) return;
-        synchronized (CACHE_LOCK) {
-            java.io.File cacheDir = context.getCacheDir();
-            java.io.File[] dirs = cacheDir.listFiles();
-            if (dirs != null) {
-                for (java.io.File d : dirs) {
-                    if (d.isDirectory() && d.getName().startsWith("thumbs_") && !d.getName().equals("thumbs_" + generationToKeep)) {
-                        java.io.File[] files = d.listFiles();
-                        if (files != null) {
-                            for (java.io.File f : files) {
-                                f.delete();
-                            }
-                        }
-                        d.delete();
-                    }
-                }
-            }
-            java.io.File cache = cacheFile(context);
-            if (cache.exists()) {
-                cache.delete();
-            }
-            java.io.File deleted = new java.io.File(context.getFilesDir(), "scan-cache.deleted");
-            if (deleted.exists()) {
-                deleted.delete();
-            }
-            java.io.File tmp = new java.io.File(context.getFilesDir(), "scan-cache.tmp");
-            if (tmp.exists()) {
-                tmp.delete();
-            }
+    /** 舊版把縮圖放在系統可能自動清掉的快取資料夾；新版不再使用，掃描時順便移除。 */
+    private static void removeLegacyThumbs(Context context) {
+        File[] dirs = context.getCacheDir().listFiles();
+        if (dirs == null) return;
+        for (File d : dirs) {
+            if (d.isDirectory() && d.getName().startsWith("thumbs_")) deleteFolder(d);
         }
     }
 
+    private static void deleteFolder(File dir) {
+        File[] files = dir.listFiles();
+        if (files != null) for (File f : files) f.delete();
+        dir.delete();
+    }
+
+    /** 捨棄目前的分組結果，但保留分析快取（檔案位置改變後需要重新分組時使用）。 */
+    public static long discardResult(Context context) {
+        return discard(context, false);
+    }
+
+    /** 捨棄分組結果，並刪除縮圖與所有分析快取；下次掃描從頭分析。 */
     public static long clearCacheAsync(Context context) {
+        return discard(context, true);
+    }
+
+    private static long discard(Context context, boolean analysisToo) {
         cancelScan();
         long gen = currentGeneration.incrementAndGet();
-        if (context != null) {
-            Context appContext = context.getApplicationContext();
-            synchronized (CACHE_LOCK) {
-                File cache = cacheFile(appContext);
-                if (cache.exists()) {
-                    File deleted = new File(appContext.getFilesDir(), "scan-cache.deleted");
-                    if (deleted.exists()) deleted.delete();
-                    cache.renameTo(deleted);
-                }
-            }
-            ioExecutor.execute(() -> performClearCache(appContext, currentGeneration.get()));
+        Context appContext = context.getApplicationContext();
+        synchronized (CACHE_LOCK) {
+            cacheFile(appContext).delete();
+            new File(appContext.getFilesDir(), "scan-cache.tmp").delete();
+        }
+        if (analysisToo) {
+            // 排在掃描執行緒：等正在停止的掃描結束後才刪，不會刪到一半又被寫回
+            scanExecutor.execute(() -> {
+                removeLegacyThumbs(appContext);
+                deleteFolder(Scanner.thumbDir(appContext));
+                Scanner.cacheFile(appContext).delete();
+            });
         }
         return gen;
     }
@@ -284,24 +283,6 @@ public class ScanService extends Service {
         });
     }
 
-    public static void clearCache(Context context) {
-        if (context == null) return;
-        synchronized (CACHE_LOCK) {
-            scanGeneration++;
-            currentSnapshot = null;
-        }
-        ioExecutor.execute(() -> {
-            synchronized (CACHE_LOCK) {
-                try {
-                    File target = cacheFile(context);
-                    if (target.exists()) target.delete();
-                    File tmp = new File(context.getFilesDir(), "scan-cache.tmp");
-                    if (tmp.exists()) tmp.delete();
-                } catch (Exception e) {}
-            }
-        });
-    }
-
     private static JSONArray groupsToJson(List<Scanner.Group> groups, Map<Scanner.Item, Integer> itemMap) throws Exception {
         JSONArray arr = new JSONArray();
         for (Scanner.Group g : groups) {
@@ -316,6 +297,14 @@ public class ScanService extends Service {
                 }
             }
             o.put("items", items);
+            if (!g.inside.isEmpty()) {
+                JSONArray inside = new JSONArray();
+                for (Scanner.Item[] pair : g.inside) {
+                    Integer inner = itemMap.get(pair[0]), outer = itemMap.get(pair[1]);
+                    if (inner != null && outer != null) inside.put(new JSONArray().put(inner).put(outer));
+                }
+                o.put("inside", inside);
+            }
             arr.put(o);
         }
         return arr;
@@ -452,6 +441,15 @@ public class ScanService extends Service {
         } else {
             context.startService(intent);
         }
+    }
+
+    private static long lastNotify;
+
+    /** 通知最多每秒更新一次；系統對太頻繁的通知會直接丟掉。 */
+    private static void notifyProgress(Context context, String text, long now) {
+        if (now - lastNotify < 1000) return;
+        lastNotify = now;
+        update(context, text);
     }
 
     public static void update(Context context, String text) {

@@ -9,8 +9,10 @@
 | `mo_c_hevc.mp4` | Sintel 100–130 秒 | HEVC 640×272，關鍵影格稀疏 |
 | `mo_d_compilation.mp4` | Sintel 300–310 秒 + 115–125 秒 | H.264 合輯 |
 | `mo_e_unrelated.mp4` | Elephants Dream 500–520 秒 | H.264，不和其他檔案共用內容 |
+| `mo_f_rotated_portrait.mp4` | a 的 2–12 秒，躺著存放、以旋轉標記轉正 | H.264 360×640，rotation 90 |
+| `mo_g_mirrored.mp4` | a 的 3–12 秒，左右翻轉 | H.264 |
 
-預期結果：兩組共用片段，{a, b} 與 {c, d}；e 不在任何一組。
+預期結果：兩組共用片段，{a, b, f, g} 與 {c, d}；b、f 整支包含在 a 裡；e 不在任何一組。
 
 素材來源（皆為 Blender Foundation 開放影片，依 Creative Commons 姓名標示授權使用）：
 

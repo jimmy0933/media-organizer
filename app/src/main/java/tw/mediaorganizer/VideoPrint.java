@@ -28,6 +28,14 @@ public final class VideoPrint {
   }
   public int size(){return n;}
   public long lastTime(){return n==0?Long.MIN_VALUE:t[n-1];}
+  /** 依時間排序後輸出，並去掉連續重複的同一張畫面（備援取樣會重複取到同一個關鍵影格）。 */
+  public Print buildSorted(){
+   Integer[] order=new Integer[n];for(int i=0;i<n;i++)order[i]=i;
+   Arrays.sort(order,(x,y)->Integer.compare(t[x],t[y]));
+   Builder b=new Builder();
+   for(int i:order)if(b.n==0||(t[i]!=b.t[b.n-1]&&h[i]!=b.h[b.n-1]))b.add(t[i],h[i]);
+   return b.build();
+  }
   public Print build(){return new Print(Arrays.copyOf(t,n),Arrays.copyOf(h,n));}
  }
 
@@ -41,14 +49,18 @@ public final class VideoPrint {
   * @return 雜湊；畫面沒有足夠內容時回傳 null
   */
  public static Long hashLuma(byte[] y,int offset,int width,int height,int rowStride,int pixelStride){
-  return hashLuma(i->y[i]&255,offset,width,height,rowStride,pixelStride);
+  return hashLuma(i->y[i]&255,offset,width,height,rowStride,pixelStride,0);
  }
  /** 直接讀 MediaCodec 輸出的亮度平面，不必複製整個畫面。 */
  public static Long hashLuma(java.nio.ByteBuffer y,int offset,int width,int height,int rowStride,int pixelStride){
-  return hashLuma(i->y.get(i)&255,offset,width,height,rowStride,pixelStride);
+  return hashLuma(y,offset,width,height,rowStride,pixelStride,0);
+ }
+ /** @param rotation 播放時要順時針轉幾度（0/90/180/270）；直拍影片的解碼畫面是躺著的，轉正後才能和其他版本對上 */
+ public static Long hashLuma(java.nio.ByteBuffer y,int offset,int width,int height,int rowStride,int pixelStride,int rotation){
+  return hashLuma(i->y.get(i)&255,offset,width,height,rowStride,pixelStride,rotation);
  }
  interface Pixels {int at(int index);}
- static Long hashLuma(Pixels y,int offset,int width,int height,int rowStride,int pixelStride){
+ static Long hashLuma(Pixels y,int offset,int width,int height,int rowStride,int pixelStride,int rotation){
   if(width<GRID/2||height<GRID/2)return null;
   int[] g=new int[GRID*GRID];
   for(int gy=0;gy<GRID;gy++){
@@ -58,7 +70,16 @@ public final class VideoPrint {
     g[gy*GRID+gx]=y.at(ya+xa)+y.at(ya+xb)+y.at(yb+xa)+y.at(yb+xb);
    }
   }
-  return hashGrid(g);
+  return hashGrid(rotate(g,rotation));
+ }
+ private static int[] rotate(int[] g,int degrees){
+  int turns=((degrees%360+360)%360)/90;
+  for(int k=0;k<turns;k++){
+   int[] o=new int[g.length];
+   for(int y=0;y<GRID;y++)for(int x=0;x<GRID;x++)o[y*GRID+x]=g[(GRID-1-x)*GRID+y];
+   g=o;
+  }
+  return g;
  }
 
  /** 由 ARGB 像素（Bitmap.getPixels）計算，和 hashLuma 結果相容。 */
@@ -110,95 +131,270 @@ public final class VideoPrint {
   return s/(double)(b-a+1)<4*24&&max<4*40;
  }
 
- /** 兩支影片共用的一段內容。時間單位毫秒。 */
+ /** 一段連續的共用內容。時間單位毫秒；holeA/holeB 是段內相鄰相符畫面的最大間隔。 */
+ public static final class Segment {
+  public final int frames,startA,endA,startB,endB,holeA,holeB;
+  Segment(int n,int sa,int ea,int sb,int eb,int ha,int hb){frames=n;startA=sa;endA=ea;startB=sb;endB=eb;holeA=ha;holeB=hb;}
+ }
+ /** 兩支影片共用的內容；segments 第一段屬於相符最多的位移，startA…endB 是第一段的時間。 */
  public static final class Match {
   public final int a,b,frames;public final int startA,endA,startB,endB;
-  Match(int a,int b,int frames,int sa,int ea,int sb,int eb){this.a=a;this.b=b;this.frames=frames;startA=sa;endA=ea;startB=sb;endB=eb;}
-  @Override public String toString(){return a+"<->"+b+" frames="+frames+" A "+startA+"-"+endA+" B "+startB+"-"+endB;}
+  public final List<Segment> segments;
+  /** true 代表 B 是左右翻轉的版本。 */
+  public final boolean mirrored;
+  Match(int a,int b,List<Segment> segs,boolean mirrored){
+   this.a=a;this.b=b;segments=segs;this.mirrored=mirrored;
+   int n=0;for(Segment s:segs)n+=s.frames;frames=n;
+   Segment s=segs.get(0);startA=s.startA;endA=s.endA;startB=s.startB;endB=s.endB;
+  }
+  @Override public String toString(){return a+"<->"+b+" frames="+frames+" segments="+segments.size()+(mirrored?" mirrored":"")+" A "+startA+"-"+endA+" B "+startB+"-"+endB;}
  }
 
  /** 取消檢查；回傳 true 代表要中止。 */
  public interface Cancel {boolean cancelled();}
 
+ /** 左右翻轉後的畫面雜湊：每列的比較順序反過來、大小關係也反過來。 */
+ static long mirror(long h){return ~Long.reverseBytes(Long.reverse(h));}
+
+ /** 畫面總數在這以內時多查一圈鄰近索引，幾乎不漏；更大的相簿用較小的範圍換取速度。 */
+ static final int WIDE_PROBE_FRAMES=100_000;
+ /** 單支影片最多累積幾筆相符畫面（每筆 8 位元組），避免大量靜止畫面耗盡記憶體。 */
+ static final int MAX_HITS=2_000_000;
+ private static final int MAX_CLUSTERS=6;
+ /** 用寬鬆門檻時，張數剛好踩線的片段仍要符合這個較嚴的位元差。 */
+ private static final int CLOSE_BITS=10;
+ /** 同一位移上，相符畫面相隔超過這麼久就拆成兩段。 */
+ private static final int SPLIT_MS=15_000;
+
  /**
   * 找出所有共用內容的影片對。
+  * 一次處理一支影片：查索引找出其他影片的相似畫面，馬上結算、丟棄，記憶體用量不隨影片對數成長。
   * @param maxBits 兩張畫面雜湊相差幾個位元以內算相同
   * @param minFrames 同一時間位移上至少要有幾張不同的畫面相符
   * @param binMs 時間位移的容許誤差
   */
  public static List<Match> find(List<Print> prints,int maxBits,int minFrames,int binMs,Cancel cancel){
-  int total=0;for(Print p:prints)if(p!=null)total+=p.size();
-  List<Match> out=new ArrayList<>();
-  if(total==0)return out;
-  int[] vid=new int[total],tm=new int[total];long[] hs=new long[total];
-  int k=0;for(int v=0;v<prints.size();v++){Print p=prints.get(v);if(p==null)continue;for(int i=0;i<p.size();i++){vid[k]=v;tm[k]=p.timeMs[i];hs[k]=p.hash[i];k++;}}
-
-  // 每個影片對、每個時間位移：記錄有哪些畫面相符
-  Map<Long,Votes> votes=new HashMap<>();
-  long[] keys=new long[total];
-  int maxBucket=Math.max(64,prints.size()*4);
-  for(int chunk=0;chunk<4;chunk++){
-   if(cancel!=null&&cancel.cancelled())return out;
-   for(int i=0;i<total;i++)keys[i]=(((hs[i]>>>(chunk*16))&0xFFFFL)<<32)|i;
-   Arrays.sort(keys);
-   int s=0;
-   while(s<total){
-    int e=s+1;long bucket=keys[s]>>>32;
-    while(e<total&&(keys[e]>>>32)==bucket)e++;
-    if(e-s>1&&e-s<=maxBucket){
-     for(int x=s;x<e;x++){
-      int f=(int)keys[x];
-      for(int y=x+1;y<e;y++){
-       int g=(int)keys[y];
-       if(vid[f]==vid[g])continue;
-       if(Long.bitCount(hs[f]^hs[g])>maxBits)continue;
-       int fa=f,fb=g;if(vid[fa]>vid[fb]){fa=g;fb=f;}
-       // 同一對畫面可能在多個區塊都被找到；Votes 以畫面編號去重
-       long bin=Math.floorDiv(tm[fb]-tm[fa],binMs);
-       long key=((long)vid[fa]<<42)|((long)vid[fb]<<21)|((bin+(1<<20))&0x1FFFFF);
-       votes.computeIfAbsent(key,q->new Votes()).add(fa,fb,tm[fa],tm[fb]);
-      }
-     }
-    }
-    s=e;
-   }
-  }
-  // 依影片對整理：取票數最多的位移（含相鄰位移，容許時間誤差）
-  Map<Long,List<Long>> byPair=new HashMap<>();
-  for(Long key:votes.keySet())byPair.computeIfAbsent(key>>>21,q->new ArrayList<>()).add(key);
-  for(Map.Entry<Long,List<Long>> entry:byPair.entrySet()){
-   if(cancel!=null&&cancel.cancelled())return out;
-   int a=(int)(entry.getKey()>>>21),b=(int)(entry.getKey()&0x1FFFFF);
-   Votes best=null;int bestCount=0;
-   for(Long key:entry.getValue()){
-    Votes merged=new Votes();
-    for(int d=-1;d<=1;d++){Votes v=votes.get(key+d);if(v!=null)merged.merge(v);}
-    int count=merged.distinctA();
-    if(count>bestCount){bestCount=count;best=merged;}
-   }
-   if(best==null||bestCount<minFrames)continue;
-   if(!best.diverse(hs,maxBits))continue;
-   out.add(new Match(a,b,bestCount,best.minA,best.maxA,best.minB,best.maxB));
-  }
-  Collections.sort(out,(x,y)->x.a!=y.a?Integer.compare(x.a,y.a):Integer.compare(x.b,y.b));
-  return out;
+  return new Matcher(prints,maxBits,minFrames,binMs,cancel).run();
  }
 
- static final class Votes {
-  final Set<Integer> fa=new HashSet<>(),fb=new HashSet<>();
-  int minA=Integer.MAX_VALUE,maxA=Integer.MIN_VALUE,minB=Integer.MAX_VALUE,maxB=Integer.MIN_VALUE;
-  void add(int a,int b,int ta,int tb){fa.add(a);fb.add(b);minA=Math.min(minA,ta);maxA=Math.max(maxA,ta);minB=Math.min(minB,tb);maxB=Math.max(maxB,tb);}
-  void merge(Votes v){fa.addAll(v.fa);fb.addAll(v.fb);minA=Math.min(minA,v.minA);maxA=Math.max(maxA,v.maxA);minB=Math.min(minB,v.minB);maxB=Math.max(maxB,v.maxB);}
-  int distinctA(){return Math.min(fa.size(),fb.size());}
-  /** 相符的畫面不能全是同一個靜止畫面，否則可能只是場景相近（同一個房間、同一張片頭卡）。 */
-  boolean diverse(long[] hs,int maxBits){
-   List<Long> reps=new ArrayList<>();
-   for(int f:fa){
-    long h=hs[f];boolean near=false;
-    for(long r:reps)if(Long.bitCount(r^h)<=maxBits*2){near=true;break;}
-    if(!near){reps.add(h);if(reps.size()>=2)return true;}
+ private static final class Matcher {
+  final int maxBits,minFrames,windowMs,videos,total,radius;final Cancel cancel;
+  final int[] first,vid,tm,step;final long[] hs;
+  final int[][] start=new int[4][],index=new int[4][];
+  final int[] masks;
+  final int commonLimit;
+  long[] hits=new long[4096];int hitCount;
+  final int[] seen;int seenStamp;
+  final int[] count;
+  final List<Match> out=new ArrayList<>();
+
+  Matcher(List<Print> prints,int maxBits,int minFrames,int binMs,Cancel cancel){
+   this.maxBits=maxBits;this.minFrames=minFrames;this.windowMs=3*binMs;this.cancel=cancel;
+   videos=prints.size();first=new int[videos+1];step=new int[videos];
+   for(int v=0;v<videos;v++){Print p=prints.get(v);first[v+1]=first[v]+(p==null?0:p.size());step[v]=stepMs(p);}
+   total=first[videos];vid=new int[total];tm=new int[total];hs=new long[total];
+   for(int v=0;v<videos;v++){Print p=prints.get(v);if(p==null)continue;for(int i=0;i<p.size();i++){int k=first[v]+i;vid[k]=v;tm[k]=p.timeMs[i];hs[k]=p.hash[i];}}
+   radius=total<=WIDE_PROBE_FRAMES?2:1;
+   int[] m=new int[radius==2?137:17];int n=1;
+   for(int i=0;i<16;i++)m[n++]=1<<i;
+   if(radius==2)for(int i=0;i<16;i++)for(int j=i+1;j<16;j++)m[n++]=(1<<i)|(1<<j);
+   masks=m;
+   // 一張畫面若和太多畫面相似，代表是常見的靜止畫面，沒有鑑別力
+   commonLimit=Math.max(256,videos*4);
+   seen=new int[total];count=new int[total];
+  }
+
+  List<Match> run(){
+   if(total==0||stop())return out;
+   for(int c=0;c<4;c++){
+    int[] s=new int[65537],ix=new int[total];
+    for(int i=0;i<total;i++)s[chunk(hs[i],c)+1]++;
+    for(int i=0;i<65536;i++)s[i+1]+=s[i];
+    int[] at=Arrays.copyOf(s,65536);
+    for(int i=0;i<total;i++)ix[at[chunk(hs[i],c)]++]=i;
+    start[c]=s;index[c]=ix;
    }
+   int[] matched=new int[videos];Arrays.fill(matched,-1);
+   for(int q=0;q<videos;q++){
+    for(int pass=0;pass<2;pass++){
+     if(stop())return out;
+     boolean mirrored=pass==1;
+     hitCount=0;
+     for(int f=first[q];f<first[q+1]&&hitCount<MAX_HITS;f++)collect(f,mirrored?mirror(hs[f]):hs[f],first[q+1]);
+     if(hitCount<minFrames)continue;
+     Arrays.sort(hits,0,hitCount);
+     int s=0;
+     while(s<hitCount){
+      int b=vid[(int)(hits[s]>>>32)],e=s+1,limit=first[b+1];
+      while(e<hitCount&&(int)(hits[e]>>>32)<limit)e++;
+      if(!mirrored||matched[b]!=q){
+       Match m=pair(q,b,s,e,mirrored);
+       if(m!=null){matched[b]=q;out.add(m);}
+      }
+      s=e;
+     }
+    }
+   }
+   Collections.sort(out,(x,y)->x.a!=y.a?Integer.compare(x.a,y.a):Integer.compare(x.b,y.b));
+   return out;
+  }
+  private boolean stop(){return cancel!=null&&cancel.cancelled();}
+  private static int chunk(long h,int c){return (int)((h>>>(c*16))&0xFFFF);}
+
+  /** 找出編號在 after 之後、和 h 相似的畫面，記到 hits（目標畫面編號 << 32 | 來源畫面編號）。 */
+  private void collect(int f,long h,int after){
+   int before=hitCount;
+   for(int c=0;c<4;c++){
+    int base=chunk(h,c);int[] s=start[c],ix=index[c];
+    for(int m:masks){
+     int key=base^m;
+     // 索引由小到大排列：從尾端往回掃，遇到不需要的編號就停
+     for(int i=s[key+1]-1,lo=s[key];i>=lo;i--){
+      int g=ix[i];if(g<after)break;
+      long x=h^hs[g];
+      if(Long.bitCount(x)>maxBits)continue;
+      // 前面的區塊已經找到過同一張
+      boolean dup=false;for(int d=0;d<c&&!dup;d++)dup=Integer.bitCount(chunk(x,d))<=radius;
+      if(dup)continue;
+      if(hitCount-before>=commonLimit||hitCount>=MAX_HITS){hitCount=before;return;}
+      if(hitCount==hits.length)hits=Arrays.copyOf(hits,Math.min(MAX_HITS,hits.length*2));
+      hits[hitCount++]=((long)g<<32)|f;
+     }
+    }
+   }
+  }
+
+  /** 結算一對影片：反覆取出相符最多的時間位移，直到不夠門檻。 */
+  private Match pair(int a,int b,int from,int to,boolean mirrored){
+   int n=to-from;
+   // 翻轉比對多了一次巧合的機會，要求多一張
+   int need=minFrames+(mirrored?1:0);
+   if(n<need)return null;
+   long[] by=new long[n];
+   for(int i=0;i<n;i++){long x=hits[from+i];by[i]=((long)(tm[(int)(x>>>32)]-tm[(int)x])<<32)|i;}
+   Arrays.sort(by);
+   List<Segment> segs=null;
+   for(int round=0;round<MAX_CLUSTERS&&n>=need;round++){
+    // 位移視窗滑動，隨時維持視窗內兩邊各有幾張不同的畫面
+    int lo=0,da=0,db=0,best=0,bestLo=0,bestHi=0;
+    for(int hi=0;hi<n;hi++){
+     long x=hits[from+(int)by[hi]];
+     if(count[(int)x]++==0)da++;
+     if(count[(int)(x>>>32)]++==0)db++;
+     while((by[hi]>>32)-(by[lo]>>32)>=windowMs){
+      long y=hits[from+(int)by[lo++]];
+      if(--count[(int)y]==0)da--;
+      if(--count[(int)(y>>>32)]==0)db--;
+     }
+     int c=Math.min(da,db);
+     if(c>best){best=c;bestLo=lo;bestHi=hi+1;}
+    }
+    for(int i=lo;i<n;i++){long y=hits[from+(int)by[i]];count[(int)y]=0;count[(int)(y>>>32)]=0;}
+    if(best<need)break;
+    long[] win=new long[bestHi-bestLo];
+    for(int i=bestLo;i<bestHi;i++){long x=hits[from+(int)by[i]];win[i-bestLo]=(x<<32)|(x>>>32);}
+    Arrays.sort(win);
+    List<Segment> found=split(win,a,b);
+    // 真正共用的片段，相符畫面會集中在一起；散落在幾分鐘內的零星相符是巧合
+    int solid=found.isEmpty()?0:found.get(0).frames;
+    if(solid>=need&&(solid>need||maxBits<=CLOSE_BITS||close(win,mirrored)>=need)&&diverse(win)){
+     if(segs==null){segs=found;need++;}else segs.addAll(found);
+    }
+    // 已用掉的畫面不再參與下一輪
+    seenStamp++;
+    for(long x:win){seen[(int)(x>>>32)]=seenStamp;seen[(int)x]=seenStamp;}
+    int k=0;
+    for(int i=0;i<n;i++){long x=hits[from+(int)by[i]];if(seen[(int)x]!=seenStamp&&seen[(int)(x>>>32)]!=seenStamp)by[k++]=by[i];}
+    n=k;
+   }
+   return segs==null?null:new Match(a,b,segs,mirrored);
+  }
+
+  /** 視窗內有幾張畫面是「很像」而不只是「有點像」；張數剛好踩線時要全部都很像。 */
+  private int close(long[] win,boolean mirrored){
+   int n=0,last=-1;
+   for(long x:win){
+    int f=(int)(x>>>32);if(f==last)continue;
+    if(Long.bitCount((mirrored?mirror(hs[f]):hs[f])^hs[(int)x])<=CLOSE_BITS){n++;last=f;}
+   }
+   return n;
+  }
+
+  /** 相符的畫面不能全是同一個靜止畫面，否則可能只是場景相近（同一個房間、同一張片頭卡）。 */
+  private boolean diverse(long[] win){
+   long rep=hs[(int)(win[0]>>>32)];
+   for(long x:win)if(Long.bitCount(rep^hs[(int)(x>>>32)])>maxBits*2)return true;
    return false;
   }
+
+  /** win 依 A 的時間排序；中間空太久就拆段，只有一張畫面的零星段落丟掉。 */
+  private List<Segment> split(long[] win,int a,int b){
+   int gap=Math.max(SPLIT_MS,4*Math.max(step[a],step[b]));
+   List<Segment> all=new ArrayList<>();
+   int s=0;
+   for(int i=1;i<=win.length;i++)
+    if(i==win.length||tm[(int)(win[i]>>>32)]-tm[(int)(win[i-1]>>>32)]>gap){
+     Segment g=segment(win,s,i);if(g.frames>=2)all.add(g);s=i;
+    }
+   Collections.sort(all,(x,y)->Integer.compare(y.frames,x.frames));
+   return all;
+  }
+  private Segment segment(long[] win,int s,int e){
+   int[] ga=new int[e-s],gb=new int[e-s];
+   for(int i=s;i<e;i++){ga[i-s]=tm[(int)(win[i]>>>32)];gb[i-s]=tm[(int)win[i]];}
+   Arrays.sort(gb);
+   int na=1,nb=1,ha=0,hb=0;
+   for(int i=1;i<ga.length;i++){
+    if(ga[i]!=ga[i-1]){na++;ha=Math.max(ha,ga[i]-ga[i-1]);}
+    if(gb[i]!=gb[i-1]){nb++;hb=Math.max(hb,gb[i]-gb[i-1]);}
+   }
+   return new Segment(Math.min(na,nb),ga[0],ga[ga.length-1],gb[0],gb[gb.length-1],ha,hb);
+  }
+ }
+
+ /** 取樣間隔的中位數（毫秒）。 */
+ static int stepMs(Print p){
+  if(p==null||p.size()<2)return 1000;
+  int[] d=new int[p.size()-1];for(int i=0;i<d.length;i++)d[i]=p.timeMs[i+1]-p.timeMs[i];
+  Arrays.sort(d);return Math.max(200,d[d.length/2]);
+ }
+
+ /** 兩邊任一支被共用內容涵蓋的時間（毫秒，已合併重疊）。 */
+ public static long covered(Match m,boolean ofB,int step,long durationMs){
+  long[][] r=new long[m.segments.size()][];int k=0;
+  for(Segment s:m.segments)r[k++]=new long[]{Math.max(0,(ofB?s.startB:s.startA)-step),Math.min(durationMs,(ofB?s.endB:s.endA)+step)};
+  Arrays.sort(r,(x,y)->Long.compare(x[0],y[0]));
+  long sum=0,end=0;for(long[] x:r){long s=Math.max(x[0],end);if(x[1]>s){sum+=x[1]-s;end=x[1];}}
+  return sum;
+ }
+
+ /**
+  * B（或 A）的內容是否整支都出現在另一支裡。供「可以刪除哪一支」使用，寧可漏判也不誤判：
+  * 頭尾與中間沒對上的部分都要很短，而且相符的畫面要夠多；翻轉的版本不算。
+  */
+ public static boolean contained(Match m,boolean ofB,Print inner,Print outer,long durationMs){
+  if(m.mirrored||durationMs<=0)return false;
+  int step=Math.max(stepMs(inner),stepMs(outer));
+  int frames=0,hole=0;for(Segment s:m.segments){frames+=s.frames;hole=Math.max(hole,ofB?s.holeB:s.holeA);}
+  if(hole>Math.max(6000,4*step))return false;
+  long covered=covered(m,ofB,step,durationMs);
+  if(durationMs-covered>Math.max(1000,Math.min(durationMs/20,10_000)))return false;
+  return frames*4L*step>=covered;
+ }
+
+ /**
+  * 從一組影片挑出可以勾選刪除的：每一支被挑出的，都整支包含在某一支「留下來」的影片裡。
+  * @param order 優先保留的順序（影片編號，最想留的在前）
+  * @param blocked 不能當作保留對象的影片（已移除，或使用者已勾選要刪）
+  * @param inside inside[i]={內容被包含的影片, 包含它的影片}
+  */
+ public static boolean[] redundant(int[] order,boolean[] blocked,int[][] inside){
+  boolean[] pick=new boolean[blocked.length],keep=new boolean[blocked.length];
+  for(int v:order){
+   if(blocked[v])continue;
+   for(int[] p:inside)if(p[0]==v&&keep[p[1]]){pick[v]=true;break;}
+   if(!pick[v])keep[v]=true;
+  }
+  return pick;
  }
 }
