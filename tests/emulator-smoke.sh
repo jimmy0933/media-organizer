@@ -253,26 +253,30 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
    done
    echo "PASS: containment, rotation and mirror handled."
 
-   # 回到第一組按「選取整支重複的」，再往下按第二組：總共只能勾到 b 和 f 兩支
+   # 兩組都按「選取整支重複的」（群組順序依媒體庫而定，每次都從清單頂端往下找）：總共只能勾到 b 和 f 兩支
    tap_group() {
-      local title="$1" from="$2" to="$3"
-      for attempt in $(seq 1 10); do
+      local title="$1"
+      for attempt in 1 2 3 4 5 6; do
+         timeout 10s adb -s emulator-5554 shell input swipe 540 750 540 1650 300 || true
+         sleep 1
+      done
+      for attempt in $(seq 1 12); do
          dump_ui window_dump_page.xml
          # 只看這組標題之後的第一個按鈕
          grep -oP "text=\"共用片段的影片 · ${title}.*" window_dump_page.xml > window_dump_group.xml || true
          if grep -q 'text="選取整支重複的"' window_dump_group.xml; then
             sleep 1; tap_text "選取整支重複的" window_dump_group.xml; sleep 2; return 0
          fi
-         timeout 10s adb -s emulator-5554 shell input swipe 540 "$from" 540 "$to" 600 || true
+         timeout 10s adb -s emulator-5554 shell input swipe 540 1500 540 1050 800 || true
          sleep 2
       done
       echo "ERROR: group '$title' not reachable."; return 1
    }
-   tap_group "4 支" 800 1500
+   tap_group "4 支"
    dump_ui window_dump_page.xml
-   if ! grep -q '已選 2 個' window_dump_page.xml; then echo "Tap may have been swallowed by scrolling; retrying once."; tap_group "4 支" 800 1500; fi
+   if ! grep -q '已選 2 個' window_dump_page.xml; then echo "Tap may have been swallowed by scrolling; retrying once."; tap_group "4 支"; fi
    # 第二組只有部分相同：按了也不能多勾
-   tap_group "2 支" 1500 1000
+   tap_group "2 支"
    dump_ui window_dump_page.xml
    cp window_dump_page.xml "$DIAG_DIR/window_dump_selected_api${API_LEVEL}.xml"
    timeout 10s adb -s emulator-5554 shell screencap -p /sdcard/screen.png || true
