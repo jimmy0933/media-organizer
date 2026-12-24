@@ -253,17 +253,26 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
    done
    echo "PASS: containment, rotation and mirror handled."
 
-   # 逐頁按「選取整支重複的」：每組都按過後，只能勾到 b 和 f 兩支
-   for page in 1 2 3 4 5; do
-      timeout 10s adb -s emulator-5554 shell input swipe 540 700 540 1500 400 || true
-      sleep 1
-   done
-   for page in 1 2 3 4 5; do
-      dump_ui window_dump_page.xml
-      if grep -q 'text="選取整支重複的"' window_dump_page.xml; then tap_text "選取整支重複的" window_dump_page.xml; sleep 1; fi
-      timeout 10s adb -s emulator-5554 shell input swipe 540 1500 540 900 400 || true
-      sleep 1
-   done
+   # 回到第一組按「選取整支重複的」，再往下按第二組：總共只能勾到 b 和 f 兩支
+   tap_group() {
+      local title="$1" from="$2" to="$3"
+      for attempt in $(seq 1 10); do
+         dump_ui window_dump_page.xml
+         # 只看這組標題之後的第一個按鈕
+         grep -oP "text=\"共用片段的影片 · ${title}.*" window_dump_page.xml > window_dump_group.xml || true
+         if grep -q 'text="選取整支重複的"' window_dump_group.xml; then
+            sleep 1; tap_text "選取整支重複的" window_dump_group.xml; sleep 2; return 0
+         fi
+         timeout 10s adb -s emulator-5554 shell input swipe 540 "$from" 540 "$to" 600 || true
+         sleep 2
+      done
+      echo "ERROR: group '$title' not reachable."; return 1
+   }
+   tap_group "4 支" 800 1500
+   dump_ui window_dump_page.xml
+   if ! grep -q '已選 2 個' window_dump_page.xml; then echo "Tap may have been swallowed by scrolling; retrying once."; tap_group "4 支" 800 1500; fi
+   # 第二組只有部分相同：按了也不能多勾
+   tap_group "2 支" 1500 1000
    dump_ui window_dump_page.xml
    cp window_dump_page.xml "$DIAG_DIR/window_dump_selected_api${API_LEVEL}.xml"
    timeout 10s adb -s emulator-5554 shell screencap -p /sdcard/screen.png || true
@@ -286,7 +295,9 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
    done
    cp window_dump_rescan.xml "$DIAG_DIR/window_dump_rescan_api${API_LEVEL}.xml"
    if [[ "$RESCAN_DONE" != "true" ]]; then echo "ERROR: second scan did not finish."; exit 1; fi
-   if ! grep -q "重新分析 0 個" window_dump_rescan.xml; then echo "ERROR: second scan did not reuse analysis."; grep -oP 'text="完成[^"]*' window_dump_rescan.xml || true; exit 1; fi
+   timeout 10s adb -s emulator-5554 logcat -d -s MediaOrganizer > "$DIAG_DIR/rescan_api${API_LEVEL}.txt" || true
+   # 測試途中覆寫的截圖本來就該重新分析；影片沒變，不可再取樣
+   if ! grep -q "影片 0 支取樣" "$DIAG_DIR/rescan_api${API_LEVEL}.txt" || ! grep -qP "沿用上次分析 [7-9] 個" window_dump_rescan.xml; then echo "ERROR: second scan did not reuse analysis."; cat "$DIAG_DIR/rescan_api${API_LEVEL}.txt"; exit 1; fi
    if ! grep -q "2 組影片共用片段" window_dump_rescan.xml; then echo "ERROR: second scan gave different groups."; exit 1; fi
    echo "PASS: second scan reused cached analysis."
 
