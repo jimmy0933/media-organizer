@@ -222,6 +222,7 @@ final class Scanner {
    if(VideoPrint.contained(m,true,vb.print,va.print,vb.duration)){g.inside.add(new Item[]{vb,va});contained++;}
    if(list.size()<6)list.add(describe(m,va,vb));
   }
+  DiagLog.log("影片分組 · "+groups.size()+" 組 · 整支包含 "+contained+" 筆");
   synchronized(result){
    for(Group g:groups.values()){
     List<String> list=notes.get(g);
