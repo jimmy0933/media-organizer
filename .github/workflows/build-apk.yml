@@ -41,7 +41,22 @@ jobs:
           set -o pipefail && bash tests/run-tests.sh | tee dist/test-results.txt
 
       - name: Build signed Release APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then echo "::error::Secret $name is missing or empty"; exit 1; fi
+          done
+          export RELEASE_KEYSTORE_FILE="$RUNNER_TEMP/release.keystore"
+          trap 'rm -f "$RELEASE_KEYSTORE_FILE"' EXIT
+          umask 077
+          if ! printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RELEASE_KEYSTORE_FILE"; then
+            echo "::error::KEYSTORE_BASE64 is not valid base64"; exit 1
+          fi
+          unset KEYSTORE_BASE64
           gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx2g :app:assembleRelease
 
       - name: Copy Release APK
@@ -52,6 +67,11 @@ jobs:
         run: |
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs \
             dist/Media-Organizer.apk > dist/apk-signature.txt
+          grep "certificate SHA-256" dist/apk-signature.txt
+          # 公開在 repo 裡的測試簽章不可用於發佈
+          if grep -q "3be9b1cbe16385fa3667196124800d5470c8b8c6978966725f0928523bd1af0d" dist/apk-signature.txt; then
+            echo "::error::APK is signed with the public testing key"; exit 1
+          fi
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging \
             dist/Media-Organizer.apk > dist/apk-metadata.txt
           (cd dist && sha256sum Media-Organizer.apk > Media-Organizer.apk.sha256)
