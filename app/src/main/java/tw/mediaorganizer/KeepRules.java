@@ -19,6 +19,12 @@ final class KeepRules {
   return da!=db?Long.compare(db,da):QUALITY.compare(a,b);
  };
 
+ /** outer 的解析度（看短邊）能不能代替 inner；差 15% 以內視為相當，查不到解析度時不擋。 */
+ static boolean sharpEnough(Scanner.Item inner,Scanner.Item outer){
+  int a=Math.min(inner.width,inner.height),b=Math.min(outer.width,outer.height);
+  return a<=0||b<=0||b*100L>=a*85L;
+ }
+
  static List<Scanner.Item> active(List<Scanner.Item> items){
   List<Scanner.Item> out=new ArrayList<>();for(Scanner.Item i:items)if(!i.removed)out.add(i);return out;
  }

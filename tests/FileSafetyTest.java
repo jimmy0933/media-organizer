@@ -48,6 +48,10 @@ public class FileSafetyTest {
   sel=set(longV,shortV);KeepRules.keepOneEach(Arrays.asList(Arrays.asList(shortV,longV)),sel);
   check(sel.equals(set(shortV)),"longer video kept");
 
+  check(!KeepRules.sharpEnough(item(640,360,1,1),item(426,240,1,1)),"360p clip is not replaced by a 240p video");
+  check(KeepRules.sharpEnough(item(360,640,1,1),item(1920,1080,1,1))&&KeepRules.sharpEnough(item(640,360,1,1),item(640,352,1,1)),"sharper or similar video can replace a clip");
+  check(KeepRules.sharpEnough(item(0,0,1,1),item(426,240,1,1)),"unknown resolution does not block");
+
   // ---- 移動復原 ----
   File d=dir();MoveJournal j=new MoveJournal(d);MoveJournal.Locator loc=disk::get;
   for(String u:"abcd".split(""))disk.put(u,new String[]{"DCIM/Camera/",u+".jpg"});

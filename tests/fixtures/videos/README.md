@@ -4,7 +4,7 @@
 
 | 檔案 | 內容 | 編碼 |
 |---|---|---|
-| `mo_a_camera_like.mp4` | Elephants Dream 200–240 秒 | H.264 426×240，每秒一個關鍵影格（類似手機錄影） |
+| `mo_a_camera_like.mp4` | Elephants Dream 200–240 秒 | H.264 640×360，每秒一個關鍵影格（類似手機錄影） |
 | `mo_b_reencoded_clip.mp4` | Elephants Dream 225–237 秒 | H.264 640×360 30fps，只有 2 個關鍵影格 |
 | `mo_c_hevc.mp4` | Sintel 100–130 秒 | HEVC 640×272，關鍵影格稀疏 |
 | `mo_d_compilation.mp4` | Sintel 300–310 秒 + 115–125 秒 | H.264 合輯 |

@@ -233,8 +233,7 @@ final class Scanner {
  }
  /** 內層刪掉後，外層能不能代替它：畫質不能明顯較差，內層有聲音時外層也要有。 */
  private boolean replaceable(Item inner,Item outer){
-  int a=Math.min(inner.width,inner.height),b=Math.min(outer.width,outer.height);
-  if(a>0&&b>0&&b*100L<a*85L)return false;
+  if(!KeepRules.sharpEnough(inner,outer))return false;
   Boolean in=hasAudio(inner);if(in==null)return false;
   return !in||Boolean.TRUE.equals(hasAudio(outer));
  }
