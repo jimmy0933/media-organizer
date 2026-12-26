@@ -466,6 +466,9 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
       timeout 10s adb -s emulator-5554 shell device_config put activity_manager data_sync_fgs_timeout_duration 5000
    fi
    open_settings
+   # 設定頁會記住上次捲到的位置
+   for attempt in 1 2 3; do timeout 10s adb -s emulator-5554 shell input swipe 1060 500 1060 1600 300 || true; sleep 1; done
+   wait_text 'text="鎖屏後繼續掃描"' window_dump_opts.xml
    tap_text "鎖屏後繼續掃描" window_dump_opts.xml
    sleep 1
    timeout 10s adb -s emulator-5554 shell input keyevent 4
