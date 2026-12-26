@@ -126,6 +126,14 @@ final class Scanner {
   // 照片快、影片慢：先把照片全部分析完，照片的結果不必等影片
   List<Item> order=new ArrayList<>();
   synchronized(result){for(Item it:result.all)if(!it.video)order.add(it);for(Item it:result.all)if(it.video)order.add(it);}
+  int photoCount=0;for(Item it:order)if(!it.video)photoCount++;
+  final FaceEngine shared=engine;final int threads=photoThreads();
+  final java.util.concurrent.atomic.AtomicLong photoWork=new java.util.concurrent.atomic.AtomicLong();
+  Lookahead<Void> photoJobs=new Lookahead<>(threads,threads*3,photoCount,k->{
+   Item it=order.get(k);long t=System.currentTimeMillis();
+   try{analyze(it,shared,result);return null;}
+   finally{long took=System.currentTimeMillis()-t;photoWork.addAndGet(took);if(took>3000)DiagLog.log("照片較慢 "+it.name+" "+took+"ms");}
+  });
   try{
    int total=order.size();
    for(i=0;i<total;i++){
@@ -134,9 +142,8 @@ final class Scanner {
     progress.report(label);
     long itemStart=System.currentTimeMillis();
     try{
-     analyze(item,engine,result);
-     long took=System.currentTimeMillis()-itemStart;
-     if(!item.video){photoMs+=took;photos++;if(took>3000)DiagLog.log("照片較慢 "+item.name+" "+took+"ms");}
+     if(item.video)analyze(item,engine,result);
+     else{photos++;try{photoJobs.take(()->check(result));}finally{photoMs+=System.currentTimeMillis()-itemStart;}}
      if(item.signatures!=null){
       Group found=null;
       for(int r=0;r<repSignatures.size();r++)
@@ -173,8 +180,8 @@ final class Scanner {
     catch(Exception e){synchronized(result){result.unreadable++;}DiagLog.error("分析 "+item.name,e);}
     publish(result,false);
    }
-  }finally{if(engine!=null)engine.close();}
-  DiagLog.log("分析完成 · 耗時 "+(System.currentTimeMillis()-analyzeStart)+"ms · 照片 "+photos+" 張共 "+photoMs+"ms · 影片 "+result.videoPrints+" 支取樣共 "+result.videoPrintMs+"ms · 沿用 "+result.reused+" 個 · 讀取失敗 "+result.unreadable);
+  }finally{photoJobs.close();if(engine!=null)engine.close();}
+  DiagLog.log("分析完成 · 耗時 "+(System.currentTimeMillis()-analyzeStart)+"ms · 照片 "+photos+" 張 "+photoMs+"ms（同時 "+threads+" 張，工作量合計 "+photoWork.get()+"ms）· 影片 "+result.videoPrints+" 支取樣共 "+result.videoPrintMs+"ms · 沿用 "+result.reused+" 個 · 讀取失敗 "+result.unreadable);
   publish(result,true);
   if(mediaType!=1)try{partialVideos(result);}
   catch(InterruptedException e){throw e;}
@@ -186,6 +193,12 @@ final class Scanner {
   tidyCache(result);
   DiagLog.log("掃描完成 · 總耗時 "+(System.currentTimeMillis()-scanStart)+"ms · 重複 "+result.exact.size()+" 相似 "+result.similar.size()+" 影片共用 "+result.partial.size()+" 人物 "+result.people.size());
   return result.snapshot();
+ }
+ /** 同時分析幾張照片。留一點處理器給畫面；記憶體小的手機只用兩條。 */
+ private int photoThreads(){
+  android.app.ActivityManager am=(android.app.ActivityManager)context.getSystemService(Context.ACTIVITY_SERVICE);
+  if(am!=null&&am.isLowRamDevice())return 2;
+  return Math.max(2,Math.min(4,Runtime.getRuntime().availableProcessors()-1));
  }
  private static String clock(long ms){long s=ms/1000;return s>=3600?String.format(Locale.US,"%d:%02d:%02d",s/3600,s/60%60,s%60):String.format(Locale.US,"%d:%02d",s/60,s%60);}
  private static String shortName(String n){if(n==null)return "";return n.length()>18?n.substring(0,17)+"…":n;}
@@ -301,8 +314,8 @@ final class Scanner {
  private String label="";
  private void analyze(Item item,FaceEngine engine,Result result)throws Exception{
   AnalysisCache.Entry e=entry(item);
-  // 縮圖被清掉時重做；人臉要用同一個門檻取樣過才能沿用
-  boolean thumbOk=e.thumb!=null&&new File(e.thumb).exists(),facesOk=engine==null||e.faceThreshold==faceThreshold;
+  // 縮圖被清掉時重做；人臉取樣和「相似程度」設定無關，改設定不必重做
+  boolean thumbOk=e.thumb!=null&&new File(e.thumb).exists(),facesOk=engine==null||e.faceThreshold>=faceThreshold;
   boolean changed=item.video?analyzeVideo(item,e,thumbOk,facesOk,engine,result):analyzePhoto(item,e,thumbOk,facesOk,engine,result);
   if(changed)cache.put(e);else synchronized(result){result.reused++;}
   item.thumb=e.thumb==null?null:new File(e.thumb);
@@ -311,11 +324,17 @@ final class Scanner {
    if(e.faceThumbs.get(k)!=null)f.thumbnail=new File(e.faceThumbs.get(k));
    item.faces.add(f);
   }
+  // 依目前的設定，把同一檔案裡視為同一人的臉合併
+  List<float[]> vectors=new ArrayList<>();for(FaceEngine.FaceSample f:item.faces)vectors.add(f.vector);
+  List<FaceEngine.FaceSample> kept=new ArrayList<>();for(int k:Similarity.distinct(vectors,faceThreshold,8))kept.add(item.faces.get(k));
+  item.faces=kept;
  }
+ /** 存進快取的人臉一律用最嚴格的設定（0.72）區分，放寬時再合併即可。 */
+ static final double STORE_THRESHOLD=.72;private static final int STORE_FACES=16;
  /** 把這次取到的人臉記到快取；過程有失敗就不記，下次再試。 */
  private void rememberFaces(Item item,AnalysisCache.Entry e,boolean ok){
   if(!ok)return;
-  e.faceThreshold=faceThreshold;e.faces.clear();e.faceThumbs.clear();
+  e.faceThreshold=STORE_THRESHOLD;e.faces.clear();e.faceThumbs.clear();
   for(FaceEngine.FaceSample f:item.faces){e.faces.add(f.vector);e.faceThumbs.add(f.thumbnail==null?null:f.thumbnail.getPath());}
  }
  /** @return 有重新分析時為 true */
@@ -379,10 +398,10 @@ final class Scanner {
  }
  /** @return 分析過程沒有失敗 */
  private boolean faces(Item item,Bitmap bitmap,FaceEngine engine,Result result){
-  if(engine==null||item.faces.size()>=8)return true;
+  if(engine==null||item.faces.size()>=STORE_FACES)return true;
   try{for(FaceEngine.FaceSample sample:engine.extract(bitmap)){
-   boolean duplicate=false;for(FaceEngine.FaceSample old:item.faces)if(Similarity.dot(old.vector,sample.vector)>=faceThreshold){duplicate=true;break;}
-   if(duplicate||item.faces.size()>=8)sample.crop.recycle();else {sample.thumbnail=writeThumb(sample.crop,"face-sample");sample.crop.recycle();sample.crop=null;item.faces.add(sample);}
+   boolean duplicate=false;for(FaceEngine.FaceSample old:item.faces)if(Similarity.dot(old.vector,sample.vector)>=STORE_THRESHOLD){duplicate=true;break;}
+   if(duplicate||item.faces.size()>=STORE_FACES)sample.crop.recycle();else {sample.thumbnail=writeThumb(sample.crop,"face-sample");sample.crop.recycle();sample.crop=null;item.faces.add(sample);}
   }return true;}catch(Exception e){synchronized(result){result.faceFailures++;}return false;}
  }
  private File writeThumb(Bitmap bitmap,String prefix)throws IOException{

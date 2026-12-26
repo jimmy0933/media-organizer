@@ -37,6 +37,8 @@ Android 11 以上的離線照片／影片整理工具。無網路權限，原始
 
 使用 Android Studio 匯入此資料夾，JDK 17、Gradle 8.9、Android SDK 35，AGP 8.7.3。執行 `gradle :app:assembleDebug` 會產生可安裝 Debug APK。第一次需下載 Gradle／Android SDK／TensorFlow Lite 相依套件。本 ZIP 未包含 Gradle wrapper 或 Android SDK。
 
+背景掃描在 Android 15 以上受系統限制，每天累計約 6 小時；到時會自動停止並保留進度，再按一次掃描就會接著做。改「相似程度」只重新分組，不必重新分析。
+
 發佈的 APK 以 GitHub Secrets 裡的正式金鑰簽章（`KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`），缺少任何一項時雲端建置會失敗。`signing/local-testing.p12` 是公開的測試簽章，只供自己電腦上建置測試。1.8.0 以前的版本使用測試簽章，更新到 1.9.0 需先移除舊版；移除會使本程式快取與復原紀錄消失，相簿檔案不受影響。
 
 ## 第三方來源

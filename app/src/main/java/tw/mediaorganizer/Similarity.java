@@ -28,6 +28,15 @@ public final class Similarity {
   if(a==null||b==null||a.length!=b.length)return -1;
   float d=0;for(int i=0;i<a.length;i++)d+=a[i]*b[i];return d;
  }
+ /** 依序挑出彼此相似度都低於 threshold 的向量（同一個人只留第一張），最多 max 個；回傳索引。 */
+ static java.util.List<Integer> distinct(java.util.List<float[]> vectors,double threshold,int max){
+  java.util.List<Integer> kept=new java.util.ArrayList<>();
+  for(int i=0;i<vectors.size()&&kept.size()<max;i++){
+   boolean same=false;for(int k:kept)if(dot(vectors.get(k),vectors.get(i))>=threshold){same=true;break;}
+   if(!same)kept.add(i);
+  }
+  return kept;
+ }
  public static String escapeLike(String s){
   if(s==null)return "";
   return s.replace("\\","\\\\").replace("%","\\%").replace("_","\\_");

@@ -390,8 +390,123 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
    timeout 10s adb -s emulator-5554 shell input keyevent 4
    wait_text '已還原 2 個' window_dump_restored.xml
    echo "PASS: deleted videos restored."
-   timeout 10s adb -s emulator-5554 logcat -d > window_dump_logcat.txt || true
-   if grep -A3 "FATAL EXCEPTION" window_dump_logcat.txt; then CRASH_FOUND=true; fi
+   no_crash() {
+      timeout 20s adb -s emulator-5554 logcat -d > window_dump_logcat.txt || true
+      if grep -A6 "FATAL EXCEPTION" window_dump_logcat.txt; then echo "ERROR: app crashed."; exit 1; fi
+   }
+   no_crash
+
+   # ---- 多張照片同時分析；改「相似程度」後重掃不必重新分析；背景掃描 ----
+   app_log() { timeout 20s adb -s emulator-5554 logcat -d -s MediaOrganizer > "$DIAG_DIR/$1_api${API_LEVEL}.txt" || true; }
+   wait_log() {
+      local pattern="$1" name="$2" tries="$3"
+      for attempt in $(seq 1 "$tries"); do
+         app_log "$name"
+         if grep -q "$pattern" "$DIAG_DIR/${name}_api${API_LEVEL}.txt"; then return 0; fi
+         sleep 2
+      done
+      echo "ERROR: log '$pattern' did not appear."; tail -20 "$DIAG_DIR/${name}_api${API_LEVEL}.txt"; return 1
+   }
+   media_rows() { timeout 10s adb -s emulator-5554 shell content query --uri "content://media/external/$1/media" --projection _display_name:_size 2>/dev/null | grep "$2" | grep -cE "_size=[1-9]" || true; }
+   wait_media() {
+      local kind="$1" prefix="$2" want="$3" rows=0
+      for attempt in $(seq 1 30); do
+         rows=$(media_rows "$kind" "$prefix"); [ "$rows" -ge "$want" ] && return 0
+         if [ $((attempt % 5)) -eq 0 ]; then timeout 30s adb -s emulator-5554 shell content call --uri content://media --method scan_volume --arg external_primary >/dev/null 2>&1 || true; fi
+         sleep 2
+      done
+      echo "ERROR: only $rows of $want '$prefix' files listed."; return 1
+   }
+   open_settings() {
+      timeout 10s adb -s emulator-5554 shell input tap $(( (X1 + X2) / 2 )) $(( (Y1 + Y2) / 2 ))
+      wait_text '相似程度' window_dump_opts.xml
+   }
+   PHOTOS=40
+   rm -rf dist/test-photos; mkdir -p dist/test-photos
+   python3 tests/make-photos.py dist/test-photos "$PHOTOS"
+   timeout 120s adb -s emulator-5554 push dist/test-photos /data/local/tmp/ >/dev/null
+   timeout 10s adb -s emulator-5554 shell mkdir -p /storage/emulated/0/Pictures/mo_smoke
+   timeout 120s adb -s emulator-5554 shell "cp /data/local/tmp/test-photos/*.png /storage/emulated/0/Pictures/mo_smoke/"
+   wait_media images mo_photo_ "$PHOTOS"
+
+   timeout 10s adb -s emulator-5554 logcat -c || true
+   wait_text 'text="開始掃描"' window_dump_page.xml
+   tap_text "開始掃描" window_dump_page.xml
+   wait_log "掃描完成" photos 60
+   PHOTO_LINE=$(grep "分析完成" "$DIAG_DIR/photos_api${API_LEVEL}.txt"); echo "$PHOTO_LINE"
+   echo "$PHOTO_LINE" | grep -qP "同時 [2-4] 張" || { echo "ERROR: photos not analysed in parallel."; exit 1; }
+   echo "$PHOTO_LINE" | grep -q "讀取失敗 0" || { echo "ERROR: some files could not be read."; exit 1; }
+   echo "PASS: photos analysed in parallel."
+
+   timeout 10s adb -s emulator-5554 logcat -c || true
+   open_settings
+   tap_text "嚴格（建議）" window_dump_opts.xml
+   wait_text 'text="一般"' window_dump_opts.xml
+   tap_text "一般" window_dump_opts.xml
+   sleep 2
+   timeout 10s adb -s emulator-5554 shell input keyevent 4
+   wait_text 'text="開始掃描"' window_dump_page.xml
+   tap_text "開始掃描" window_dump_page.xml
+   wait_log "掃描完成" strictness 60
+   grep "掃描開始\|分析完成" "$DIAG_DIR/strictness_api${API_LEVEL}.txt"
+   grep -q "人物=true 相似度位元=8" "$DIAG_DIR/strictness_api${API_LEVEL}.txt" || { echo "ERROR: strictness was not changed."; exit 1; }
+   REUSED=$(grep -oP "沿用 \K\d+(?= 個)" "$DIAG_DIR/strictness_api${API_LEVEL}.txt" | tail -1)
+   # 螢幕截圖檔可能在兩次掃描之間被測試覆寫；其餘 40 張照片和 7 支影片都要沿用
+   [ "${REUSED:-0}" -ge $((PHOTOS + 7)) ] || { echo "ERROR: changing strictness re-analysed files (reused ${REUSED:-0})."; exit 1; }
+   echo "PASS: changing strictness reuses all analysis."
+
+   # 背景掃描：影片複製成很多份，讓掃描夠久
+   COPIES=60
+   timeout 120s adb -s emulator-5554 shell "for i in \$(seq 1 $COPIES); do cp $MO_DIR/mo_d_compilation.mp4 $MO_DIR/bg_copy_\$i.mp4; done"
+   wait_media video bg_copy_ "$COPIES"
+   if [ "$API_LEVEL" -ge 33 ]; then timeout 10s adb -s emulator-5554 shell pm grant tw.mediaorganizer android.permission.POST_NOTIFICATIONS; fi
+   if [ "$API_LEVEL" -ge 35 ]; then
+      # 把系統的背景時限從 6 小時縮成 5 秒
+      timeout 10s adb -s emulator-5554 shell device_config set_sync_disabled_for_tests persistent || true
+      timeout 10s adb -s emulator-5554 shell device_config put activity_manager data_sync_fgs_timeout_duration 5000
+   fi
+   open_settings
+   tap_text "鎖屏後繼續掃描" window_dump_opts.xml
+   sleep 1
+   timeout 10s adb -s emulator-5554 shell input keyevent 4
+   wait_text 'text="開始掃描"' window_dump_page.xml
+   timeout 10s adb -s emulator-5554 logcat -c || true
+   BG_PID=$(timeout 10s adb -s emulator-5554 shell pidof tw.mediaorganizer | tr -d '\r\n')
+   tap_text "開始掃描" window_dump_page.xml
+   sleep 2
+   timeout 10s adb -s emulator-5554 shell dumpsys activity services tw.mediaorganizer > "$DIAG_DIR/service_running_api${API_LEVEL}.txt" || true
+   grep -q "isForeground=true" "$DIAG_DIR/service_running_api${API_LEVEL}.txt" || { echo "ERROR: background scan service not in foreground state."; exit 1; }
+   timeout 10s adb -s emulator-5554 shell input keyevent 3
+   if [ "$API_LEVEL" -ge 35 ]; then
+      wait_log "背景掃描已達系統時限" background 30
+      # 沒有及時停止的話，系統約 10 秒後會讓程式閃退
+      sleep 20
+   else
+      wait_log "掃描完成" background 90
+      sleep 5
+   fi
+   app_log background; tail -4 "$DIAG_DIR/background_api${API_LEVEL}.txt"
+   no_crash
+   [ "$(timeout 10s adb -s emulator-5554 shell pidof tw.mediaorganizer | tr -d '\r\n')" = "$BG_PID" ] || { echo "ERROR: app was killed during the background scan."; exit 1; }
+   timeout 10s adb -s emulator-5554 shell dumpsys activity services tw.mediaorganizer > "$DIAG_DIR/service_stopped_api${API_LEVEL}.txt" || true
+   if grep -q "isForeground=true" "$DIAG_DIR/service_stopped_api${API_LEVEL}.txt"; then echo "ERROR: service still running."; exit 1; fi
+   timeout 10s adb -s emulator-5554 shell dumpsys notification --noredact > window_dump_notifications.txt || true
+   if grep -q "NotificationRecord.*tw.mediaorganizer" window_dump_notifications.txt; then echo "ERROR: scan notification left behind."; exit 1; fi
+   timeout 30s adb -s emulator-5554 shell am start -W tw.mediaorganizer/.MainActivity
+   if [ "$API_LEVEL" -ge 35 ]; then
+      wait_text '已達系統允許的背景執行時間' window_dump_page.xml
+      timeout 10s adb -s emulator-5554 logcat -c || true
+      tap_text "開始掃描" window_dump_page.xml
+      wait_log "掃描完成" resumed 90
+      grep "分析完成" "$DIAG_DIR/resumed_api${API_LEVEL}.txt"
+      REUSED=$(grep -oP "沿用 \K\d+(?= 個)" "$DIAG_DIR/resumed_api${API_LEVEL}.txt" | tail -1)
+      [ "${REUSED:-0}" -gt $((PHOTOS + 7)) ] || { echo "ERROR: work done before the time limit was lost."; exit 1; }
+      echo "PASS: system time limit stops the scan cleanly and the next scan resumes."
+   else
+      wait_text '完成 ·' window_dump_page.xml
+      echo "PASS: background scan finishes and stops its service."
+   fi
+   no_crash
 fi
 
 if [[ "$CRASH_FOUND" == "true" ]]; then

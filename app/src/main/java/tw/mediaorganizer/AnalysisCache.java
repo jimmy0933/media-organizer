@@ -7,6 +7,7 @@ import java.util.zip.CRC32;
 /**
  * 跨次掃描保存的分析結果（純 Java，可在電腦上測試）。
  *
+ * 可由多條執行緒同時存取，但同一筆 Entry 只能由一條執行緒修改。
  * 以「網址＋檔案大小＋修改時間」辨識檔案，沒變過的檔案重掃時直接沿用。
  * 檔案格式是逐筆附加的紀錄（長度、內容、CRC），所以掃到一半被中斷也不會白做；
  * 同一網址後面的紀錄蓋過前面的，完整掃描結束後再整理成一份。
@@ -24,7 +25,7 @@ final class AnalysisCache implements Closeable {
   String thumb;
   /** 照片簽名：雜湊、紅、綠、藍、變異度、長寬比；沒分析過是 null。 */
   long photoHash;double[] photo;
-  /** 人臉以哪個門檻取樣；小於 0 代表沒做過。 */
+  /** 人臉取樣時，相似度達到多少就視為同一人而略過；設定的門檻不高於它時可直接沿用。小於 0 代表沒做過。 */
   double faceThreshold=-1;
   List<float[]> faces=new ArrayList<>();List<String> faceThumbs=new ArrayList<>();
   long duration;
@@ -57,19 +58,19 @@ final class AnalysisCache implements Closeable {
  }
 
  /** @return 沒變過的檔案的紀錄；檔案有改過或沒紀錄時回傳 null */
- Entry get(String uri,long size,long modified){
+ synchronized Entry get(String uri,long size,long modified){
   Entry e=entries.get(uri);
   return e!=null&&e.size==size&&e.modified==modified?e:null;
  }
  /** 立即附加到檔案；空間不足等寫入錯誤只會讓快取停用，不影響掃描。 */
- void put(Entry e){
+ synchronized void put(Entry e){
   entries.put(e.uri,e);
   if(out==null)return;
   try{out.write(record(e));}catch(IOException x){closeQuietly();}
  }
 
  /** 重寫成每個檔案一筆。keep 不是 null 時，只保留這些網址（完整掃描後清掉已刪除的檔案）。 */
- void compact(Set<String> keep)throws IOException{
+ synchronized void compact(Set<String> keep)throws IOException{
   if(keep!=null)entries.keySet().retainAll(keep);
   closeQuietly();
   File tmp=new File(file.getPath()+".tmp");
@@ -82,7 +83,7 @@ final class AnalysisCache implements Closeable {
  }
 
  /** 仍被引用的縮圖檔名。 */
- Set<String> thumbNames(){
+ synchronized Set<String> thumbNames(){
   Set<String> s=new HashSet<>();
   for(Entry e:entries.values()){
    if(e.thumb!=null)s.add(new File(e.thumb).getName());
@@ -90,8 +91,8 @@ final class AnalysisCache implements Closeable {
   }
   return s;
  }
- int size(){return entries.size();}
- @Override public void close(){closeQuietly();}
+ synchronized int size(){return entries.size();}
+ @Override public synchronized void close(){closeQuietly();}
  private void closeQuietly(){if(out!=null){try{out.close();}catch(IOException ignored){}out=null;}}
 
  private static byte[] header(){return new byte[]{(byte)(MAGIC>>>24),(byte)(MAGIC>>>16),(byte)(MAGIC>>>8),(byte)MAGIC,0,0,0,(byte)VERSION};}

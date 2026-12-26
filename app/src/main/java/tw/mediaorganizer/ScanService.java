@@ -35,8 +35,6 @@ public class ScanService extends Service {
     public static final String CHANNEL_ID = "scan_service_channel";
     public static final int NOTIFICATION_ID = 1001;
     public static final String ACTION_START = "ACTION_START";
-    public static final String ACTION_STOP = "ACTION_STOP";
-    public static final String ACTION_UPDATE = "ACTION_UPDATE";
     public static final String EXTRA_TEXT = "EXTRA_TEXT";
 
     private static final ExecutorService scanExecutor = Executors.newSingleThreadExecutor();
@@ -53,6 +51,12 @@ public class ScanService extends Service {
     private static Context currentAppContext;
 
     private PowerManager.WakeLock wakeLock;
+
+    /** 目前在前景執行的服務；沒有時為 null。通知只在它存在時更新，才不會留下清不掉的通知。 */
+    private static ScanService running;
+    private static final Object SERVICE_LOCK = new Object();
+    /** 這次停止是因為系統的背景執行時限，不是使用者按停止。 */
+    private static volatile boolean timedOut = false;
 
     public static synchronized void setListener(ScanListener listener) {
         activeListener = listener;
@@ -84,6 +88,7 @@ public class ScanService extends Service {
         if (scanning) return currentScanGeneration;
         scanning = true;
         cancelled = false;
+        timedOut = false;
         currentSnapshot = null;
         currentStatus = "掃描中，可即時查看結果與進行處理…";
 
@@ -143,12 +148,14 @@ public class ScanService extends Service {
                 ScanListener l = activeListener;
                 if (l != null) l.onComplete(scanned, jobGen);
             } catch (InterruptedException e) {
-                DiagLog.log("掃描已停止（使用者取消或背景逾時）");
+                DiagLog.log(timedOut ? "掃描已停止（系統背景時限）" : "掃描已停止（使用者取消）");
                 if (currentSnapshot != null) {
                     saveScanCache(appContext, currentSnapshot, jobGen);
                 }
                 ScanListener l = activeListener;
-                if (l != null) l.onError("掃描已停止，已呈現部分結果與記錄。", jobGen);
+                if (l != null) l.onError(timedOut
+                        ? "已達系統允許的背景執行時間，掃描先停止。分析過的都已保存，再按「開始掃描」會接著做。"
+                        : "掃描已停止，已呈現部分結果與記錄。", jobGen);
             } catch (Throwable e) {
                 DiagLog.error("掃描失敗", e);
                 if (currentSnapshot != null) {
@@ -157,10 +164,11 @@ public class ScanService extends Service {
                 ScanListener l = activeListener;
                 if (l != null) l.onError("掃描失敗：" + e.getClass().getSimpleName() + " · " + e.getMessage(), jobGen);
             } finally {
-                scanning = false;
+                // 先停服務再開放下一次掃描，才不會停到下一次的
                 if (isBgScan) {
                     stop(appContext);
                 }
+                scanning = false;
             }
         });
         return jobGen;
@@ -321,44 +329,48 @@ public class ScanService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null) {
-            String action = intent.getAction();
-            if (ACTION_START.equals(action)) {
-                acquireWakeLock();
-                String text = intent.getStringExtra(EXTRA_TEXT);
-                if (text == null) text = "相簿整理員正在背景掃描中…";
-                Notification notification = createNotification(text);
-                startForeground(NOTIFICATION_ID, notification);
-            } else if (ACTION_UPDATE.equals(action)) {
-                String text = intent.getStringExtra(EXTRA_TEXT);
-                if (text != null) {
-                    Notification notification = createNotification(text);
-                    NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-                    if (nm != null) {
-                        nm.notify(NOTIFICATION_ID, notification);
-                    }
+        if (intent != null && ACTION_START.equals(intent.getAction())) {
+            String text = intent.getStringExtra(EXTRA_TEXT);
+            if (text == null) text = "相簿整理員正在背景掃描中…";
+            try {
+                startForeground(NOTIFICATION_ID, createNotification(text));
+                synchronized (SERVICE_LOCK) {
+                    running = this;
                 }
-            } else if (ACTION_STOP.equals(action)) {
-                releaseWakeLock();
-                stopForeground(true);
+                acquireWakeLock();
+            } catch (RuntimeException e) {
+                // 系統不允許（例如背景時限用完）：掃描照常進行，只是離開畫面後可能被暫停
+                DiagLog.error("無法在背景持續掃描", e);
                 stopSelf();
             }
         }
         return START_NOT_STICKY;
     }
 
-    public void onTimeout(int startId) {
+    /** Android 15 起，背景掃描每天累計約 6 小時會收到這個通知，幾秒內沒停止就會被系統強制關閉。 */
+    @Override
+    public void onTimeout(int startId, int fgsType) {
+        DiagLog.log("背景掃描已達系統時限，停止服務");
+        timedOut = true;
         cancelScan();
         if (currentSnapshot != null && currentAppContext != null) {
             saveScanCache(currentAppContext, currentSnapshot, currentScanGeneration);
         }
-        releaseWakeLock();
-        stopForeground(true);
-        stopSelf(startId);
+        leaveForeground();
+        stopSelf();
     }
 
-    public void onTimeout(int startId, int fgsType) {
-        onTimeout(startId);
+    @Override
+    public void onTimeout(int startId) {
+        onTimeout(startId, 0);
+    }
+
+    private void leaveForeground() {
+        synchronized (SERVICE_LOCK) {
+            if (running == this) running = null;
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        }
+        releaseWakeLock();
     }
 
     private void acquireWakeLock() {
@@ -370,7 +382,8 @@ public class ScanService extends Service {
             }
         }
         if (wakeLock != null && !wakeLock.isHeld()) {
-            wakeLock.acquire();
+            // 上限只是保險，正常會在掃描結束時釋放
+            wakeLock.acquire(12 * 3600 * 1000L);
         }
     }
 
@@ -431,40 +444,40 @@ public class ScanService extends Service {
 
     @Override
     public void onDestroy() {
-        releaseWakeLock();
+        leaveForeground();
         super.onDestroy();
     }
 
-    public static void start(Context context, String initialText) {
+    /** 只在使用者按下掃描、畫面還在前景時呼叫，所以一般啟動即可，不受「限時進入前景」的規定影響。 */
+    private static void start(Context context, String initialText) {
         Intent intent = new Intent(context, ScanService.class);
         intent.setAction(ACTION_START);
         intent.putExtra(EXTRA_TEXT, initialText);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent);
-        } else {
+        try {
             context.startService(intent);
+        } catch (RuntimeException e) {
+            DiagLog.error("無法啟動背景掃描服務", e);
         }
     }
 
     private static long lastNotify;
 
-    /** 通知最多每秒更新一次；系統對太頻繁的通知會直接丟掉。 */
+    /** 直接更新通知，不經過啟動服務（在背景時系統會拒絕）。最多每秒一次；太頻繁會被系統丟掉。 */
     private static void notifyProgress(Context context, String text, long now) {
         if (now - lastNotify < 1000) return;
         lastNotify = now;
-        update(context, text);
+        synchronized (SERVICE_LOCK) {
+            if (running == null) return;
+            NotificationManager nm = context.getSystemService(NotificationManager.class);
+            if (nm != null) nm.notify(NOTIFICATION_ID, running.createNotification(text));
+        }
     }
 
-    public static void update(Context context, String text) {
-        Intent intent = new Intent(context, ScanService.class);
-        intent.setAction(ACTION_UPDATE);
-        intent.putExtra(EXTRA_TEXT, text);
-        context.startService(intent);
-    }
-
-    public static void stop(Context context) {
-        Intent intent = new Intent(context, ScanService.class);
-        intent.setAction(ACTION_STOP);
-        context.startService(intent);
+    private static void stop(Context context) {
+        try {
+            context.stopService(new Intent(context, ScanService.class));
+        } catch (RuntimeException e) {
+            DiagLog.error("停止背景掃描服務", e);
+        }
     }
 }
