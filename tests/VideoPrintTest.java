@@ -150,6 +150,17 @@ public class VideoPrintTest {
   check(!VideoPrint.contained(m.get(0),true,print(hole,0,1000),full,40000),"clip with replaced middle is not contained");
   check(!VideoPrint.contained(VideoPrint.find(Arrays.asList(full,cut),10,3,1000,null).get(0),true,cut,full,60000),"unsampled tail is not contained");
 
+  long[] tail=Arrays.copyOfRange(a,30,110);for(int i=71;i<80;i++)tail[i]=r.nextLong();
+  m=VideoPrint.find(Arrays.asList(full,print(tail,0,1000)),10,3,1000,null);
+  check(!VideoPrint.contained(m.get(0),true,print(tail,0,1000),full,80000),"clip with its own ending is not contained");
+  long[] sparse=Arrays.copyOfRange(a,30,110);for(int i=0;i<80;i++)if(i%6!=0)sparse[i]=r.nextLong();
+  m=VideoPrint.find(Arrays.asList(full,print(sparse,0,1000)),10,3,1000,null);
+  check(m.isEmpty()||!VideoPrint.contained(m.get(0),true,print(sparse,0,1000),full,80000),"clip matching one second in six is not contained");
+  long[] half2=new long[60];for(int i=0;i<60;i++)half2[i]=a[i*2];
+  m=VideoPrint.find(Arrays.asList(print(half2,0,2000),cut),10,3,1000,null);
+  check(VideoPrint.contained(m.get(0),true,cut,print(half2,0,2000),40000),"clip inside a sparsely sampled long video");
+  check(!VideoPrint.contained(m.get(0),true,cut,print(half2,0,3000),40000),"too sparsely sampled video proves nothing");
+
   boolean[] none=new boolean[3];
   check(Arrays.equals(VideoPrint.redundant(new int[]{0,1,2},none,new int[][]{{1,0}}),new boolean[]{false,true,false}),"only contained video picked");
   check(Arrays.equals(VideoPrint.redundant(new int[]{0,1,2},none,new int[][]{{0,1},{1,0},{1,2},{2,1}}),new boolean[]{false,true,false}),"chain keeps a container for every pick");

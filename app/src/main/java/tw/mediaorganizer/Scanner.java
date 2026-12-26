@@ -11,7 +11,7 @@ import java.util.*;
 
 final class Scanner {
  static final class Item {
-  Uri uri;String name,mime,path;long size,duration,modified;boolean video;File thumb;Similarity.Signature[] signatures;VideoPrint.Print print;List<FaceEngine.FaceSample> faces=new ArrayList<>();boolean removed;
+  Uri uri;String name,mime,path;long size,duration,modified;int width,height;boolean video;File thumb;Similarity.Signature[] signatures;VideoPrint.Print print;List<FaceEngine.FaceSample> faces=new ArrayList<>();boolean removed;
  }
  static final class Group {
   String title;
@@ -218,8 +218,8 @@ final class Scanner {
    g.addItem(videos.get(m.a));g.addItem(videos.get(m.b));
    List<String> list=notes.computeIfAbsent(g,k->new ArrayList<>());
    Item va=videos.get(m.a),vb=videos.get(m.b);
-   if(VideoPrint.contained(m,false,va.print,vb.print,va.duration)){g.inside.add(new Item[]{va,vb});contained++;}
-   if(VideoPrint.contained(m,true,vb.print,va.print,vb.duration)){g.inside.add(new Item[]{vb,va});contained++;}
+   if(VideoPrint.contained(m,false,va.print,vb.print,va.duration)&&replaceable(va,vb)){g.inside.add(new Item[]{va,vb});contained++;}
+   if(VideoPrint.contained(m,true,vb.print,va.print,vb.duration)&&replaceable(vb,va)){g.inside.add(new Item[]{vb,va});contained++;}
    if(list.size()<6)list.add(describe(m,va,vb));
   }
   DiagLog.log("影片分組 · "+groups.size()+" 組 · 整支包含 "+contained+" 筆");
@@ -230,6 +230,24 @@ final class Scanner {
     result.partial.add(g);
    }
   }
+ }
+ /** 內層刪掉後，外層能不能代替它：畫質不能明顯較差，內層有聲音時外層也要有。 */
+ private boolean replaceable(Item inner,Item outer){
+  int a=Math.min(inner.width,inner.height),b=Math.min(outer.width,outer.height);
+  if(a>0&&b>0&&b*100L<a*85L)return false;
+  Boolean in=hasAudio(inner);if(in==null)return false;
+  return !in||Boolean.TRUE.equals(hasAudio(outer));
+ }
+ private final Map<Item,Boolean> audio=new HashMap<>();
+ /** @return 讀不到時為 null */
+ private Boolean hasAudio(Item item){
+  if(audio.containsKey(item))return audio.get(item);
+  Boolean found=null;MediaExtractor ex=new MediaExtractor();
+  try{
+   ex.setDataSource(context,item.uri,null);found=false;
+   for(int i=0;i<ex.getTrackCount();i++){String mime=ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME);if(mime!=null&&mime.startsWith("audio/"))found=true;}
+  }catch(Exception e){DiagLog.error("讀取音軌 "+item.name,e);}finally{ex.release();}
+  audio.put(item,found);return found;
  }
  /** 例：甲 1:10–1:19 ≈ 乙 0:10–0:19；另 2 段（左右翻轉）· 約佔前者 8%、後者 40% */
  private static String describe(VideoPrint.Match m,Item a,Item b){
@@ -257,7 +275,7 @@ final class Scanner {
  private static int find(int[] p,int x){while(p[x]!=x){p[x]=p[p[x]];x=p[x];}return x;}
  private void query(Result result,boolean video)throws InterruptedException{
   Uri base=video?MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY):MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
-  String[] columns={"_id","_display_name","mime_type","_size","relative_path","date_modified",video?"duration":"width"};
+  String[] columns={"_id","_display_name","mime_type","_size","relative_path","date_modified","width","height",video?"duration":"_id"};
   StringBuilder selection=new StringBuilder("_size > 0");
   List<String> selectionArgsList=new ArrayList<>();
   if(!sourceFilters.isEmpty()){
@@ -273,7 +291,7 @@ final class Scanner {
   }
   String[] selectionArgs=selectionArgsList.isEmpty()?null:selectionArgsList.toArray(new String[0]);
   try(Cursor cursor=context.getContentResolver().query(base,columns,selection.toString(),selectionArgs,"date_added DESC")){
-   if(cursor==null)return;while(cursor.moveToNext()){check(result);Item item=new Item();item.uri=ContentUris.withAppendedId(base,cursor.getLong(0));item.name=cursor.getString(1);item.mime=cursor.getString(2);item.size=cursor.getLong(3);item.path=cursor.getString(4);item.modified=cursor.getLong(5);item.video=video;item.duration=video?cursor.getLong(6):0;synchronized(result){result.all.add(item);}}
+   if(cursor==null)return;while(cursor.moveToNext()){check(result);Item item=new Item();item.uri=ContentUris.withAppendedId(base,cursor.getLong(0));item.name=cursor.getString(1);item.mime=cursor.getString(2);item.size=cursor.getLong(3);item.path=cursor.getString(4);item.modified=cursor.getLong(5);item.width=cursor.getInt(6);item.height=cursor.getInt(7);item.video=video;item.duration=video?cursor.getLong(8):0;synchronized(result){result.all.add(item);}}
   }catch(SecurityException e){progress.report((video?"影片":"圖片")+"讀取權限不足");}
  }
  private String sha(Uri uri,Result result)throws IOException,InterruptedException,NoSuchAlgorithmException{

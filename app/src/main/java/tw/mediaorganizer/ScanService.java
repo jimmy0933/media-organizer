@@ -253,6 +253,9 @@ public class ScanService extends Service {
                             o.put("path", item.path);
                             o.put("size", item.size);
                             o.put("duration", item.duration);
+                            o.put("width", item.width);
+                            o.put("height", item.height);
+                            o.put("modified", item.modified);
                             o.put("video", item.video);
                             o.put("removed", item.removed);
                             if (item.thumb != null) o.put("thumb", item.thumb.getAbsolutePath());
@@ -303,7 +306,7 @@ public class ScanService extends Service {
                     Integer inner = itemMap.get(pair[0]), outer = itemMap.get(pair[1]);
                     if (inner != null && outer != null) inside.put(new JSONArray().put(inner).put(outer));
                 }
-                o.put("inside", inside);
+                o.put("within", inside);
             }
             arr.put(o);
         }

@@ -34,10 +34,17 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
 
  private final Set<String> sourceFilters=new TreeSet<>();
  private long resultGeneration;
+ /** 復原與垃圾桶紀錄；畫面重建時共用同一份，避免兩邊同時寫檔。 */
+ private static MoveJournal moves;private static TrashLog trash;
+ private static List<String> restoring;private static int restored,restoreMissing;
+ /** 系統重建畫面時，等待中的授權結果會送到新畫面；背景檔案工作則由新畫面接手。都只在主執行緒讀寫。 */
+ private static boolean awaiting,working;private static MainActivity current;private boolean recreated;
 
  public static class MoveRecord {Uri uri;String oldPath,oldName,newPath,newName;Scanner.Item item;}
  public void onCreate(Bundle saved){
   super.onCreate(saved);
+  if(moves==null){moves=new MoveJournal(getFilesDir());trash=new TrashLog(getFilesDir());}
+  current=this;recreated=saved!=null;
   getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
   build();
   ScanService.setListener(this);
@@ -242,21 +249,12 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
   }
   render();
 
-  loadOpState();
-  if (op().fileBusy()) {
-      if (op().isDeleting() && op().getPendingDeletes() != null && !op().getPendingDeletes().isEmpty()) {
-          requestDeleteBatch();
-      } else if (op().getPending() != null && !op().getPending().isEmpty()) {
-          requestWrite();
-      } else {
-          op().setFileBusy(false);
-      }
-  } else {
-      op().setFileBusy(false);
-  }
+  // 授權視窗還開著，或背景還在處理：等它回來，不重複要求授權
+  if(!recreated)awaiting=false;
+  if(!awaiting&&!working)resumeOperation();
 
   tw.mediaorganizer.OperationController.getInstance().getFileWorker().execute(() -> {
-      try { promotePendingJournal(); } catch (Exception e) {}
+      try { moves.promote(this::locate); } catch (Exception e) { DiagLog.error("復原紀錄整理", e); }
   });
  }
 
@@ -410,6 +408,28 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
   });
  }
 
+ /** 接續上次沒做完的刪除、移動或還原。 */
+ private void resumeOperation(){
+  if(restoring!=null){requestRestoreBatch();return;}
+  loadOpState();
+  if(op().fileBusy()&&op().isDeleting()&&op().getPendingDeletes()!=null&&!op().getPendingDeletes().isEmpty())requestDeleteBatch();
+  else if(op().fileBusy()&&!op().isDeleting()&&op().getPending()!=null&&!op().getPending().isEmpty())requestWrite();
+  else{op().setPending(null);op().setPendingDeletes(null);op().setFileBusy(false);clearOpState();updateSelection();}
+ }
+ /** 在背景處理檔案，再回主執行緒執行傳回的後續動作；期間畫面被重建時由新畫面接續。 */
+ private void work(java.util.concurrent.Callable<Runnable> job){
+  working=true;
+  op().getFileWorker().execute(()->{
+   Runnable next;
+   try{next=job.call();}catch(Exception e){DiagLog.error("檔案處理",e);next=this::resumeOperation;}
+   final Runnable then=next;
+   new Handler(Looper.getMainLooper()).post(()->{
+    working=false;
+    if(!dead)then.run();
+    else if(current!=null&&!current.dead)current.resumeOperation();
+   });
+  });
+ }
  private void ui(Runnable r){if(!dead)runOnUiThread(()->{if(!dead)r.run();});}
 
  private class ListItem {
@@ -544,6 +564,8 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
                  face.setVisibility(View.VISIBLE); faceLabel.setVisibility(View.VISIBLE);
                  loadFace(face, item.group.face);
              } else { face.setTag(null); face.setVisibility(View.GONE); faceLabel.setVisibility(View.GONE); }
+             // 人物分頁沒有「重複」的意思，不提供整組勾選其餘
+             v.findViewById(104).setVisibility(mode==2 ? View.GONE : View.VISIBLE);
              ((Button)v.findViewById(104)).setText(mode==4 ? "選取整支重複的" : "選取其餘項目");
              v.findViewById(104).setOnClickListener(btn -> {
                  if(mode==4){
@@ -552,11 +574,7 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
                      selected.addAll(extra);
                  }
                  else if(mode==3){selected.addAll(item.group.items);}
-                 else if(!item.group.items.isEmpty()){
-                     List<Scanner.Item> active = new ArrayList<>();
-                     for(Scanner.Item i : item.group.items) if(!i.removed) active.add(i);
-                     if(active.size()>1)selected.addAll(active.subList(1,active.size()));
-                 }
+                 else KeepRules.selectOthers(item.group.items,selected);
                  render();
              });
              v.findViewById(105).setOnClickListener(btn -> { selected.removeAll(item.group.items); render(); });
@@ -588,7 +606,7 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
              }
              thumb.setOnClickListener(img -> preview(item.item));
              TextView label = v.findViewById(203);
-             String textLabel = item.item.name + "\n" + (item.note != null ? item.note + " · " : "") + format(item.item.size) + (item.item.video ? " · " + item.item.duration / 1000 + " 秒" : "") + "\n" + item.item.path;
+             String textLabel = item.item.name + "\n" + (item.note != null ? item.note + " · " : "") + (item.item.width > 0 && item.item.height > 0 ? item.item.width + "×" + item.item.height + " · " : "") + format(item.item.size) + (item.item.video ? " · " + item.item.duration / 1000 + " 秒" : "") + "\n" + item.item.path;
 
 
              label.setText(textLabel);
@@ -648,8 +666,7 @@ public int getItemCount() { return data.size(); }
   Map<Scanner.Item,Integer> at=new HashMap<>();for(int i=0;i<items.size();i++)at.put(items.get(i),i);
   boolean[] blocked=new boolean[items.size()];for(int i=0;i<blocked.length;i++)blocked[i]=items.get(i).removed||selected.contains(items.get(i));
   List<Integer> order=new ArrayList<>();for(int i=0;i<items.size();i++)order.add(i);
-  // 長度差不到 1 秒視為一樣長，保留檔案較大（通常畫質較好）的
-  Collections.sort(order,(x,y)->{Scanner.Item a=items.get(x),b=items.get(y);long da=a.duration/1000,db=b.duration/1000;return da!=db?Long.compare(db,da):Long.compare(b.size,a.size);});
+  Collections.sort(order,(x,y)->KeepRules.VIDEO.compare(items.get(x),items.get(y)));
   int[] o=new int[order.size()];for(int i=0;i<o.length;i++)o[i]=order.get(i);
   List<int[]> inside=new ArrayList<>();
   for(Scanner.Item[] p:group.inside){Integer a=at.get(p[0]),b=at.get(p[1]);if(a!=null&&b!=null)inside.add(new int[]{a,b});}
@@ -769,6 +786,11 @@ public int getItemCount() { return data.size(); }
   Button undoBtn = button("復原上次移動", this::undo);
   toolsCard.addView(undoBtn, new LinearLayout.LayoutParams(-1, dp(42)));
 
+  Button restoreBtn = button("還原最近刪除", this::restoreTrash);
+  LinearLayout.LayoutParams restoreLp = new LinearLayout.LayoutParams(-1, dp(42));
+  restoreLp.setMargins(0, dp(12), 0, 0);
+  toolsCard.addView(restoreBtn, restoreLp);
+
   Button cacheBtn = button("清除縮圖與分析快取", ()->{
     selected.clear();result=null;clearThumbs();thumbCache.evictAll();status.setText("快取已清除，下次掃描會從頭分析。");render();
   });
@@ -874,71 +896,47 @@ public int getItemCount() { return data.size(); }
  }
  private void promptMoveConfirmation(String folderName){
   String target=validateDestination(folderName);if(target==null)return;ArrayList<Scanner.Item> snapshot=new ArrayList<>(selected);
-  new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("確認移動 "+snapshot.size()+" 個檔案").setMessage("目的地："+target+"\n移動後會離開原資料夾；不刪除重複檔。相似與人物分組請先確認。\n同名檔會加上識別碼，不覆蓋既有檔案。\n這次成功的移動會取代上次復原紀錄。").setNegativeButton("取消",null).setPositiveButton("移動",(d,w)->{op().setDestination(target);op().setPending(new ArrayList<>());for(Scanner.Item item:snapshot)if(!target.equals(item.path)){MoveRecord r=new MoveRecord();r.uri=item.uri;r.oldPath=item.path;r.oldName=item.name;r.newPath=target;r.newName=item.name;r.item=item;op().getPending().add(r);}op().setUndoing(false);op().setDeleting(false);op().setOperationHasSuccess(false);op().setOperationMoved(0);op().setOperationFailed(0);op().setFileBusy(true);backupJournal();updateSelection();requestWrite();}).show();
+  new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("確認移動 "+snapshot.size()+" 個檔案").setMessage("目的地："+target+"\n移動後會離開原資料夾；不刪除重複檔。相似與人物分組請先確認。\n同名檔會加上識別碼，不覆蓋既有檔案。\n這次成功的移動會取代上次復原紀錄。").setNegativeButton("取消",null).setPositiveButton("移動",(d,w)->{op().setDestination(target);op().setPending(new ArrayList<>());for(Scanner.Item item:snapshot)if(!target.equals(item.path)){MoveRecord r=new MoveRecord();r.uri=item.uri;r.oldPath=item.path;r.oldName=item.name;r.newPath=target;r.newName=item.name;r.item=item;op().getPending().add(r);}op().setUndoing(false);op().setDeleting(false);op().setOperationHasSuccess(false);op().setOperationMoved(0);op().setOperationFailed(0);op().state.operationId=UUID.randomUUID().toString();op().setFileBusy(true);updateSelection();requestWrite();}).show();
  }
  private void confirmDelete(){
   if(selected.isEmpty()||op().fileBusy())return;
-  ArrayList<Scanner.Item> snapshot=new ArrayList<>(selected);
-  op().setPendingDeletes(snapshot);
+  List<List<Scanner.Item>> groups=new ArrayList<>();
+  if(result!=null)for(List<Scanner.Group> list:Arrays.asList(result.exact,result.similar,result.partial))for(Scanner.Group g:list)groups.add(g.items);
+  int wiped=KeepRules.wiped(groups,selected).size();
+  if(wiped==0){startDelete();return;}
+  new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("有 "+wiped+" 組會一份都不留")
+   .setMessage("目前的勾選包含這些群組的全部檔案。要每組保留最好的一份，還是仍要全部刪除？")
+   .setPositiveButton("每組保留一份",(d,w)->{KeepRules.keepOneEach(groups,selected);render();startDelete();})
+   .setNegativeButton("取消",null).setNeutralButton("仍要全部刪除",(d,w)->startDelete()).show();
+ }
+ private void startDelete(){
+  if(selected.isEmpty()||op().fileBusy())return;
+  op().setPendingDeletes(new ArrayList<>(selected));
+  op().state.operationId=UUID.randomUUID().toString();
   op().setDeleting(true);
   op().setFileBusy(true);
   op().setOperationDeleted(0);op().setOperationDeleteFailed(0);
   updateSelection();
+  saveOpState();
   requestDelete();
  }
+ /** 先略過已經不存在的檔案，其餘交給系統移到垃圾桶。 */
  private void requestDelete(){
-  if(op().getPendingDeletes()==null||op().getPendingDeletes().isEmpty()){
-   op().setFileBusy(false);updateSelection();
-   status.setText("刪除完成 · 成功 "+op().getOperationDeleted()+" · 失敗 "+op().getOperationDeleteFailed());
-   render();
-   return;
-  }
-  tw.mediaorganizer.OperationController.getInstance().getFileWorker().execute(()->{
-   java.util.List<Scanner.Item> directList=new java.util.ArrayList<>(op().getPendingDeletes());
-   java.util.List<Scanner.Item> needPermissionList=new java.util.ArrayList<>();
-   int directDeleted=0;
-   for(Scanner.Item item:directList){
-    boolean exists = false;
-    boolean queryFailed = false;
-    try (android.database.Cursor c = getContentResolver().query(item.uri, new String[]{MediaStore.MediaColumns._ID}, null, null, null)) {
-        if (c != null && c.moveToFirst()) exists = true;
-    } catch(Exception e) { queryFailed = true; }
-    if (queryFailed) {
-        needPermissionList.add(item);
-        continue;
-    }
-    if (!exists) {
-        item.removed=true;
-        ui(()->selected.remove(item));
-        directDeleted++;
-        continue;
-    }
-    try{
-     int count=getContentResolver().delete(item.uri,null,null);
-     if(count>0){
-      item.removed=true;
-      ui(()->selected.remove(item));
-      directDeleted++;
-     }else{
-      needPermissionList.add(item);
-     }
-    }catch(Exception e){needPermissionList.add(item);}
-   }
-   final int d=directDeleted;
-   ui(()->{
-    op().setOperationDeleted(op().getOperationDeleted() + d);
-    op().setPendingDeletes(needPermissionList);
-    if(op().getPendingDeletes().isEmpty()){
-     op().setFileBusy(false);updateSelection();
-     clearOpState();
-     saveScanCache(result);
-     status.setText("刪除完成 · 成功 "+op().getOperationDeleted()+" · 失敗 "+op().getOperationDeleteFailed());
-     render();
-    }else{
-     requestDeleteBatch();
-    }
-   });
+  work(()->{
+   List<Scanner.Item> todo=new ArrayList<>(),gone=new ArrayList<>();
+   for(Scanner.Item item:new ArrayList<>(op().getPendingDeletes()))(present(item.uri)?todo:gone).add(item);
+   for(Scanner.Item item:gone)item.removed=true;
+   return ()->{selected.removeAll(gone);op().setPendingDeletes(todo);requestDeleteBatch();};
   });
+ }
+ private void finishDelete(String head){
+  op().setPendingDeletes(null);op().setFileBusy(false);
+  clearOpState();
+  saveScanCache(result);
+  int failed=op().getOperationDeleteFailed();
+  status.setText(head+" · 已移到垃圾桶 "+op().getOperationDeleted()+" 個"+(failed>0?" · 失敗 "+failed+" 個":"")+(op().getOperationDeleted()>0?"\n約 30 天內可從「設定 → 還原最近刪除」救回；空間要等垃圾桶清空才會釋出。":""));
+  updateSelection();
+  render();
  }
 
     private void saveOpState() {
@@ -946,6 +944,7 @@ public int getItemCount() { return data.size(); }
             org.json.JSONObject root = new org.json.JSONObject();
             root.put("isDeleting", op().isDeleting());
             root.put("undoing", op().undoing());
+            root.put("operationId", op().state.operationId);
             root.put("operationHasSuccess", op().operationHasSuccess());
             root.put("operationMoved", op().getOperationMoved());
             root.put("operationFailed", op().getOperationFailed());
@@ -989,6 +988,7 @@ public int getItemCount() { return data.size(); }
 
             op().setDeleting(root.optBoolean("isDeleting", false));
             op().setUndoing(root.optBoolean("undoing", false));
+            op().state.operationId = root.optString("operationId", "");
             op().setOperationHasSuccess(root.optBoolean("operationHasSuccess", false));
             op().setOperationMoved(root.optInt("operationMoved", 0));
             op().setOperationFailed(root.optInt("operationFailed", 0));
@@ -998,14 +998,11 @@ public int getItemCount() { return data.size(); }
             if (root.has("pendingDeletes")) {
                 op().setPendingDeletes(new java.util.ArrayList<>());
                 JSONArray deletes = root.getJSONArray("pendingDeletes");
+                List<String> gone = new ArrayList<>();
                 for (int i = 0; i < deletes.length(); i++) {
                     Scanner.Item item = new Scanner.Item();
                     item.uri = Uri.parse(deletes.getString(i));
-                    boolean exists = false;
-                    try (android.database.Cursor c = getContentResolver().query(item.uri, new String[]{MediaStore.MediaColumns._ID}, null, null, null)) {
-                        if (c != null && c.moveToFirst()) exists = true;
-                    } catch (Exception e) {}
-                    if (!exists) { op().addOperationDeleted(1); continue; }
+                    if (!present(item.uri)) { op().addOperationDeleted(1); gone.add(item.uri.toString()); continue; }
                     if (result != null) {
                         for (Scanner.Item existing : result.all) {
                             if (existing.uri.equals(item.uri)) { item = existing; break; }
@@ -1013,6 +1010,7 @@ public int getItemCount() { return data.size(); }
                     }
                     op().getPendingDeletes().add(item);
                 }
+                if(!gone.isEmpty())trash.add(gone,op().state.operationId,System.currentTimeMillis());
                 if(op().getPendingDeletes().isEmpty()) { op().setPendingDeletes(null); } else { op().setFileBusy(true); }
             }
 
@@ -1057,37 +1055,19 @@ public int getItemCount() { return data.size(); }
     }
 
  private void requestDeleteBatch(){
-  if(op().getPendingDeletes()==null||op().getPendingDeletes().isEmpty()){
-   op().setFileBusy(false);
-   clearOpState();
-   saveScanCache(result);
-   updateSelection();
-   status.setText("刪除完成 · 成功 "+op().getOperationDeleted()+" · 失敗 "+op().getOperationDeleteFailed());
-   render();
-   return;
-  }
+  if(op().getPendingDeletes()==null||op().getPendingDeletes().isEmpty()){finishDelete("刪除完成");return;}
   saveOpState();
   try{
    ArrayList<Uri> uris=new ArrayList<>();
    for(int i=0;i<Math.min(100,op().getPendingDeletes().size());i++)uris.add(op().getPendingDeletes().get(i).uri);
-   startIntentSenderForResult(MediaStore.createDeleteRequest(getContentResolver(),uris).getIntentSender(),52,null,0,0,0);
-  }catch(Exception e){
-   status.setText("刪除已完成（直接刪除 "+op().getOperationDeleted()+" 個，需要授權或失敗 "+op().getPendingDeletes().size()+" 個）");
-   op().setPendingDeletes(null);
-   op().setFileBusy(false);
-   saveScanCache(result);
-   updateSelection();
-   render();
-  }
+   startIntentSenderForResult(MediaStore.createTrashRequest(getContentResolver(),uris,true).getIntentSender(),52,null,0,0,0);awaiting=true;
+  }catch(Exception e){DiagLog.error("移到垃圾桶",e);finishDelete("無法移到垃圾桶，其餘檔案未變動");}
  }
  private void finishMoveOperation(){
   op().setPending(null);op().setFileBusy(false);
-  if(!op().undoing()){
-   if(op().getOperationMoved()==0)restoreJournalBackup();else clearJournalBackup();
-   saveScanCache(result);
-  }else{
-   result=null;selected.clear();resultGeneration=ScanService.discardResult(this);
-  }
+  if(!op().undoing())saveScanCache(result);
+  // 真的有檔案移回去時分組才過期；取消授權時保留目前結果
+  else if(op().getOperationMoved()>0){result=null;selected.clear();resultGeneration=ScanService.discardResult(this);}
   clearOpState();
   updateSelection();
   render();
@@ -1100,9 +1080,8 @@ public int getItemCount() { return data.size(); }
   return;
  }
   saveOpState();
-  backupJournal();
-  try{ArrayList<Uri> uris=new ArrayList<>();for(int i=0;i<Math.min(100,op().getPending().size());i++)uris.add(op().getPending().get(i).uri);startIntentSenderForResult(MediaStore.createWriteRequest(getContentResolver(),uris).getIntentSender(),51,null,0,0,0);}catch(Exception e){status.setText("無法取得移動授權："+e.getMessage());finishMoveOperation();}}
- public void onActivityResult(int request,int response,Intent data){super.onActivityResult(request,response,data);
+  try{ArrayList<Uri> uris=new ArrayList<>();for(int i=0;i<Math.min(100,op().getPending().size());i++)uris.add(op().getPending().get(i).uri);startIntentSenderForResult(MediaStore.createWriteRequest(getContentResolver(),uris).getIntentSender(),51,null,0,0,0);awaiting=true;}catch(Exception e){status.setText("無法取得移動授權："+e.getMessage());finishMoveOperation();}}
+ public void onActivityResult(int request,int response,Intent data){super.onActivityResult(request,response,data);awaiting=false;
   if(request==51){if(response==RESULT_OK)applyBatch();else{
    status.setText("未獲授權 · 已完成：成功 "+op().getOperationMoved()+" · 失敗 "+op().getOperationFailed()+"。未授權之檔案已保留可重試。");
    op().setPending(null);
@@ -1110,36 +1089,31 @@ public int getItemCount() { return data.size(); }
    finishMoveOperation();
    op().setOperationHasSuccess(false);op().setOperationMoved(0);op().setOperationFailed(0);
   }}
-  else if(request==52){if(response==RESULT_OK)applyDeleteBatch();else{
-   status.setText("未獲刪除授權 · 已完成：成功 "+op().getOperationDeleted()+" · 失敗 "+op().getOperationDeleteFailed()+"。未授權之檔案已保留。");
-   if(op().getOperationDeleted()>0)saveScanCache(result);
-   op().setPendingDeletes(null);
-   clearOpState();
-   op().setFileBusy(false);updateSelection();render();
-  }}
+  else if(request==52){if(response==RESULT_OK)applyDeleteBatch();else finishDelete("未獲刪除授權，其餘檔案已保留");}
+  else if(request==53){if(response==RESULT_OK)applyRestoreBatch();else if(restoring!=null)finishRestore("未獲還原授權");}
  }
 
  private void applyDeleteBatch(){
   if(op().getPendingDeletes()==null)return;
   final List<Scanner.Item> batch=new ArrayList<>(op().getPendingDeletes().subList(0,Math.min(100,op().getPendingDeletes().size())));
-  for(Scanner.Item item:batch){item.removed=true;selected.remove(item);}
-  op().getPendingDeletes().removeAll(batch);
-  op().setOperationDeleted(op().getOperationDeleted() + batch.size());
-  if(op().getPendingDeletes()!=null&&!op().getPendingDeletes().isEmpty()){
-   requestDeleteBatch();
-  }else{
-   op().setPendingDeletes(null);
-   op().setFileBusy(false);
-   clearOpState();
-   saveScanCache(result);
-   status.setText("刪除完成 · 成功 "+op().getOperationDeleted()+" · 失敗 "+op().getOperationDeleteFailed());
-   render();
-  }
+  work(()->{
+   // 逐一確認真的進了垃圾桶，不以授權成功代替
+   List<Scanner.Item> done=new ArrayList<>();List<String> uris=new ArrayList<>();
+   for(Scanner.Item item:batch)if(!present(item.uri)){item.removed=true;done.add(item);uris.add(item.uri.toString());}
+   try{if(!uris.isEmpty())trash.add(uris,String.valueOf(op().state.operationId),System.currentTimeMillis());}catch(Exception e){DiagLog.error("垃圾桶紀錄",e);}
+   return ()->{
+    selected.removeAll(done);
+    if(op().getPendingDeletes()!=null)op().getPendingDeletes().removeAll(batch);
+    op().setOperationDeleted(op().getOperationDeleted()+done.size());
+    op().setOperationDeleteFailed(op().getOperationDeleteFailed()+batch.size()-done.size());
+    requestDeleteBatch();
+   };
+  });
  }
 
  private void applyBatch(){
   if(op().getPending()==null)return;final java.util.List<MoveRecord> batch=new java.util.ArrayList<>(op().getPending().subList(0,Math.min(100,op().getPending().size())));
-  tw.mediaorganizer.OperationController.getInstance().getFileWorker().execute(()->{int moved=0,failed=0;java.util.List<MoveRecord> successfulRecords=new java.util.ArrayList<>();for(MoveRecord r:batch){try{
+  work(()->{int moved=0,failed=0;java.util.List<MoveRecord> successfulRecords=new java.util.ArrayList<>();for(MoveRecord r:batch){try{
     if(r.newPath==null||r.newPath.isEmpty()||(!op().undoing()&&(r.oldPath==null||r.oldPath.isEmpty())))throw new java.io.IOException("原資料夾紀錄不完整");
 
     boolean alreadyMoved = false;
@@ -1154,22 +1128,20 @@ public int getItemCount() { return data.size(); }
              throw new java.io.IOException("檔案不存在");
         }
     }
-    if (alreadyMoved) { moved++; successfulRecords.add(r); if(r.item!=null)r.item.removed=true; continue; }
+    if (alreadyMoved) { if(op().undoing())moves.remove(r.uri.toString()); moved++; successfulRecords.add(r); if(r.item!=null)r.item.removed=true; continue; }
 
     String finalName=collision(r.uri,r.newPath,r.newName)?uniqueName(r.newName):r.newName;
     android.content.ContentValues values=new android.content.ContentValues();values.put(MediaStore.MediaColumns.RELATIVE_PATH,r.newPath);values.put(MediaStore.MediaColumns.DISPLAY_NAME,finalName);
     r.newName = finalName;
-    if(!op().undoing()){appendJournalPending(r);}
+    if(!op().undoing())moves.append(new MoveJournal.Record(r.uri.toString(),r.oldPath,r.oldName,r.newPath,r.newName,String.valueOf(op().state.operationId)));
     int updated=getContentResolver().update(r.uri,values,null,null);if(updated!=1)throw new java.io.IOException("檔案更新失敗");moved++;
     if(!op().undoing()){if(!op().operationHasSuccess()){op().setOperationHasSuccess(true);}}
-    if(op().undoing()){removeJournal(r.uri);}
+    if(op().undoing()){moves.remove(r.uri.toString());}
     if(r.item!=null){r.item.removed=true;}
     successfulRecords.add(r);
-   }catch(Exception e){failed++;}}
-   final int m=moved,f=failed;ui(()->{op().setOperationMoved(op().getOperationMoved() + m);op().setOperationFailed(op().getOperationFailed() + f);
-    if(!op().undoing() && !successfulRecords.isEmpty()) {
-     try { promotePendingJournal(); } catch(Exception e){}
-    }
+   }catch(Exception e){failed++;DiagLog.error("移動檔案",e);}}
+   if(!op().undoing())try{moves.promote(this::locate);}catch(Exception e){DiagLog.error("復原紀錄",e);}
+   final int m=moved,f=failed;return ()->{op().setOperationMoved(op().getOperationMoved() + m);op().setOperationFailed(op().getOperationFailed() + f);
     if(op().getPending()!=null)op().getPending().removeAll(batch);
     if(!op().undoing())for(MoveRecord r:successfulRecords)if(r.item!=null)selected.remove(r.item);
     if(op().getPending()!=null&&!op().getPending().isEmpty()){status.setText("已處理 "+(op().getOperationMoved()+op().getOperationFailed())+" 個（成功 "+op().getOperationMoved()+"），繼續下一批…");requestWrite();}
@@ -1177,69 +1149,94 @@ public int getItemCount() { return data.size(); }
      status.setText((op().undoing()?"復原":"移動")+"完成 · 成功 "+op().getOperationMoved()+" · 失敗 "+op().getOperationFailed()+(op().undoing()?"；請重新掃描更新分組。":"；可繼續勾選移到同一資料夾。"));
      finishMoveOperation();
      op().setOperationHasSuccess(false);op().setOperationMoved(0);op().setOperationFailed(0);
-    }});
+    }};
   });
  }
  public boolean collision(Uri self,String path,String name){try(android.database.Cursor c=getContentResolver().query(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),new String[]{"_id"},"relative_path = ? AND _display_name = ?",new String[]{path,name},null)){if(c!=null)while(c.moveToNext())if(c.getLong(0)!=ContentUris.parseId(self))return true;}return false;}
  public String uniqueName(String name){int i=name.lastIndexOf('.');String id="_"+UUID.randomUUID().toString().substring(0,8);return i>0?name.substring(0,i)+id+name.substring(i):name+id;}
- private File journal(){return new File(getFilesDir(),"move-journal.json");}
- private File journalPending(){return new File(getFilesDir(),"move-journal-pending.json");}
- private File journalBackup(){return new File(getFilesDir(),"move-journal-backup.json");}
- private synchronized void backupJournal(){
-  File jp=journalPending();
-  File bk=journalBackup();
-  if(jp.exists()) jp.renameTo(bk);
+ /** 檔案目前的 {資料夾, 檔名}；不存在或在垃圾桶裡時回傳 null。 */
+ private String[] locate(String uri){
+  try(android.database.Cursor c=getContentResolver().query(Uri.parse(uri),new String[]{MediaStore.MediaColumns.RELATIVE_PATH,MediaStore.MediaColumns.DISPLAY_NAME,MediaStore.MediaColumns.IS_TRASHED},null,null,null)){
+   if(c!=null&&c.moveToFirst()&&c.getInt(2)==0)return new String[]{c.getString(0),c.getString(1)};
+  }catch(Exception e){DiagLog.error("查詢檔案位置",e);}
+  return null;
  }
- private synchronized void restoreJournalBackup(){
-  File jp=journalPending();
-  File bk=journalBackup();
-  if(bk.exists() && !jp.exists()) bk.renameTo(jp);
+ /** 檔案還在相簿裡（不在垃圾桶）。查詢失敗時當作還在，不會誤報已刪除。 */
+ private boolean present(Uri uri){
+  try(android.database.Cursor c=getContentResolver().query(uri,new String[]{MediaStore.MediaColumns.IS_TRASHED},null,null,null)){
+   return c==null||(c.moveToFirst()&&c.getInt(0)==0);
+  }catch(Exception e){return true;}
  }
- private synchronized void clearJournalBackup(){
-  File bk=journalBackup();
-  if(bk.exists()) bk.delete();
+ private void undo(){
+  if(op().fileBusy()||busy)return;
+  op().getFileWorker().execute(()->{
+   try{
+    List<MoveJournal.Record> records=moves.undoable(this::locate);boolean mixed=moves.mixed();
+    ui(()->confirmUndo(records,mixed));
+   }catch(Exception e){DiagLog.error("讀取復原紀錄",e);ui(()->toolMessage("復原紀錄無法讀取。"));}
+  });
  }
- private synchronized JSONArray readJournal()throws Exception{if(!journal().exists())return new JSONArray();try(InputStream in=new FileInputStream(journal())){ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] b=new byte[4096];int n;while((n=in.read(b))>0)out.write(b,0,n);return new JSONArray(out.toString("UTF-8"));}}
- private synchronized JSONArray readJournalPending()throws Exception{if(!journalPending().exists())return new JSONArray();try(InputStream in=new FileInputStream(journalPending())){ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] b=new byte[4096];int n;while((n=in.read(b))>0)out.write(b,0,n);return new JSONArray(out.toString("UTF-8"));}}
- private synchronized void writeJournal(JSONArray a)throws Exception{File tmp=new File(getFilesDir(),"move-journal.tmp");try(FileOutputStream out=new FileOutputStream(tmp)){out.write(a.toString().getBytes("UTF-8"));out.getFD().sync();}if(!tmp.renameTo(journal()))throw new IOException("復原紀錄儲存失敗");}
- private synchronized void writeJournalPending(JSONArray a)throws Exception{File tmp=new File(getFilesDir(),"move-journal-pending.tmp");try(FileOutputStream out=new FileOutputStream(tmp)){out.write(a.toString().getBytes("UTF-8"));out.getFD().sync();}if(!tmp.renameTo(journalPending()))throw new IOException("暫存復原紀錄儲存失敗");}
- public synchronized void appendJournalPending(MoveRecord r)throws Exception{org.json.JSONArray a=readJournalPending();org.json.JSONObject o=new org.json.JSONObject();o.put("uri",r.uri.toString());o.put("path",r.oldPath);o.put("name",r.oldName);o.put("newPath", r.newPath);o.put("newName", r.newName);a.put(o);writeJournalPending(a);}
- public synchronized void promotePendingJournal()throws Exception{
-  org.json.JSONArray pending = readJournalPending();
-  if (pending.length() > 0) {
-   org.json.JSONArray valid = new org.json.JSONArray();
-   for (int i = 0; i < pending.length(); i++) {
-       org.json.JSONObject o = pending.getJSONObject(i);
-       Uri uri = Uri.parse(o.getString("uri"));
-       String expectedPath = o.optString("newPath", null);
-       String expectedName = o.optString("newName", null);
+ private void confirmUndo(List<MoveJournal.Record> records,boolean mixed){
+  if(op().fileBusy()||busy)return;
+  if(records.isEmpty()){toolMessage("沒有可復原的移動紀錄。");return;}
+  String note=mixed?"\n\n注意：這是舊版留下的紀錄，可能包含更早以前的多次移動。":"";
+  new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("復原上次移動").setMessage("將 "+records.size()+" 個檔案移回原資料夾。同名檔會加識別碼；之後又被移走或刪除的檔案不會變動。"+note).setNegativeButton("取消",null).setPositiveButton("復原",(d,w)->{
+   op().setPending(new ArrayList<>());
+   for(MoveJournal.Record o:records){MoveRecord r=new MoveRecord();r.uri=Uri.parse(o.uri);r.newPath=o.oldPath;r.newName=o.oldName;op().getPending().add(r);}
+   op().setUndoing(true);op().setDeleting(false);op().setOperationHasSuccess(false);op().setOperationMoved(0);op().setOperationFailed(0);op().setFileBusy(true);updateSelection();requestWrite();
+  }).show();
+ }
+ /** 從設定頁按的工具：狀態列在主畫面看不到，所以同時跳出提示。 */
+ private void toolMessage(String s){status.setText(s);Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
 
-       if (expectedPath == null || expectedName == null) continue;
-
-       try (android.database.Cursor c = getContentResolver().query(uri, new String[]{MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DISPLAY_NAME}, null, null, null)) {
-           if (c != null && c.moveToFirst()) {
-               String currentPath = c.getString(0);
-               String currentName = c.getString(1);
-               if (currentPath != null && currentName != null && expectedPath.equals(currentPath) && currentName.equals(expectedName)) {
-                   valid.put(o);
-               }
-           }
-       } catch (Exception e) {}
-   }
-   if (valid.length() > 0) {
-       org.json.JSONArray existing = readJournal();
-       for(int j=0; j<valid.length(); j++) {
-           existing.put(valid.getJSONObject(j));
-       }
-       writeJournal(existing);
-   }
-   java.io.File tmp = new java.io.File(getFilesDir(), "move-journal-pending.json");
-   if (tmp.exists()) tmp.delete();
-  }
+ private void restoreTrash(){
+  if(op().fileBusy()||busy)return;
+  final List<String> uris;
+  try{uris=trash.latest(System.currentTimeMillis());}catch(Exception e){DiagLog.error("垃圾桶紀錄",e);toolMessage("垃圾桶紀錄無法讀取。");return;}
+  if(uris.isEmpty()){toolMessage("沒有可還原的刪除紀錄。");return;}
+  new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("還原最近刪除").setMessage("將最近一次刪除的 "+uris.size()+" 個檔案從系統垃圾桶移回原資料夾。已在其他程式永久刪除的無法還原。").setNegativeButton("取消",null).setPositiveButton("還原",(d,w)->{
+   restoring=new ArrayList<>(uris);restored=0;restoreMissing=0;op().setFileBusy(true);updateSelection();requestRestoreBatch();
+  }).show();
  }
- public synchronized void removeJournal(Uri uri)throws Exception{JSONArray a=readJournal(),next=new JSONArray();for(int i=0;i<a.length();i++)if(!a.getJSONObject(i).getString("uri").equals(uri.toString()))next.put(a.getJSONObject(i));writeJournal(next);}
- private void undo(){if(op().fileBusy()||busy)return;try{JSONArray a=readJournal();if(a.length()==0){status.setText("沒有可復原的移動紀錄。");return;}new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("復原上次移動").setMessage("將 "+a.length()+" 個紀錄移回原資料夾。同名檔會加識別碼；已不存在的檔案會列為失敗。").setNegativeButton("取消",null).setPositiveButton("復原",(d,w)->{try{op().setPending(new ArrayList<>());for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);MoveRecord r=new MoveRecord();r.uri=Uri.parse(o.getString("uri"));r.newPath=o.getString("path");r.newName=o.getString("name");op().getPending().add(r);}op().setUndoing(true);op().setOperationHasSuccess(false);op().setOperationMoved(0);op().setOperationFailed(0);op().setFileBusy(true);updateSelection();requestWrite();}catch(Exception e){status.setText("復原紀錄無法讀取。");}}).show();}catch(Exception e){status.setText("復原紀錄無法讀取。");}}
- private void help(){new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("使用說明與隱私").setMessage("1. 授權所有照片與影片後開始掃描。可篩選來源資料夾，或對全相簿掃描。\n2. 重複採 SHA-256；相似照片使用感知雜湊、色彩與比例；影片每秒取畫面指紋，兩支影片只要有一段內容相同就列在「影片」。「選取整支重複的」只會勾選內容完全包含在另一支裡的影片（只比對畫面，不比對聲音，刪除前請先預覽）。\n3. 人物在手機內用 MobileFaceNet 比對抽樣人臉；分數不是準確率。正面清楚人臉效果較好。\n4. 掃描過程中即可即時勾選檔案進行『移到此資料夾』或『刪除』。\n5. 不自動刪除、不上傳、不在背景持續監控。\n6. 復原只保留上次移動批次。沒變過的檔案重掃時沿用上次分析；清除快取會移除本程式的縮圖與分析結果，不動原照片／影片。").setPositiveButton("關閉",null).show();}
+ private void requestRestoreBatch(){
+  if(restoring==null||restoring.isEmpty()){finishRestore("還原完成");return;}
+  final List<String> batch=new ArrayList<>(restoring.subList(0,Math.min(100,restoring.size())));
+  work(()->{
+   List<Uri> uris=new ArrayList<>();List<String> missing=new ArrayList<>();
+   for(String u:batch)if(inTrash(u))uris.add(Uri.parse(u));else missing.add(u);
+   int back=0;for(String u:missing)if(locate(u)!=null)back++;
+   if(!missing.isEmpty())trash.remove(missing,System.currentTimeMillis());
+   final int n=back;
+   return ()->{
+    restored+=n;restoreMissing+=missing.size()-n;restoring.removeAll(missing);
+    if(uris.isEmpty()){requestRestoreBatch();return;}
+    try{startIntentSenderForResult(MediaStore.createTrashRequest(getContentResolver(),uris,false).getIntentSender(),53,null,0,0,0);awaiting=true;}
+    catch(Exception e){DiagLog.error("還原",e);finishRestore("無法還原："+e.getMessage());}
+   };
+  });
+ }
+ /** 仍在系統垃圾桶裡。查詢失敗時當作還在，交給系統判斷。 */
+ private boolean inTrash(String uri){
+  Bundle q=new Bundle();q.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED,MediaStore.MATCH_ONLY);
+  try(android.database.Cursor c=getContentResolver().query(Uri.parse(uri),new String[]{MediaStore.MediaColumns._ID},q,null)){return c==null||c.moveToFirst();}
+  catch(Exception e){return true;}
+ }
+ private void applyRestoreBatch(){
+  if(restoring==null)return;
+  final List<String> batch=new ArrayList<>(restoring.subList(0,Math.min(100,restoring.size())));
+  work(()->{
+   List<String> back=new ArrayList<>();for(String u:batch)if(locate(u)!=null)back.add(u);
+   trash.remove(back,System.currentTimeMillis());
+   return ()->{restored+=back.size();restoreMissing+=batch.size()-back.size();restoring.removeAll(batch);requestRestoreBatch();};
+  });
+ }
+ private void finishRestore(String head){
+  restoring=null;op().setFileBusy(false);
+  if(restored>0){result=null;selected.clear();resultGeneration=ScanService.discardResult(this);}
+  toolMessage(head+" · 已還原 "+restored+" 個"+(restoreMissing>0?" · 未能還原 "+restoreMissing+" 個":"")+(restored>0?"；請重新掃描更新分組。":""));
+  updateSelection();render();
+ }
+ private void help(){new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("使用說明與隱私").setMessage("1. 授權所有照片與影片後開始掃描。可篩選來源資料夾，或對全相簿掃描。\n2. 重複採 SHA-256；相似照片使用感知雜湊、色彩與比例；影片每秒取畫面指紋，兩支影片只要有一段內容相同就列在「影片」。「選取整支重複的」只勾選每隔 1–2 秒檢查都能在另一支找到的影片；約 4 秒以內的差異和聲音內容的不同可能看不出來，刪除前請先預覽。\n3. 人物在手機內用 MobileFaceNet 比對抽樣人臉；分數不是準確率。正面清楚人臉效果較好。\n4. 掃描過程中即可即時勾選檔案進行『移到此資料夾』或『刪除』。\n5. 不自動刪除、不上傳、不在背景持續監控。刪除是移到系統垃圾桶，約 30 天內可從設定的「還原最近刪除」救回。\n6. 「選取其餘項目」會留下解析度最高、檔案最大的一份。復原只保留最近一次移動。沒變過的檔案重掃時沿用上次分析；清除快取會移除本程式的縮圖與分析結果，不動原照片／影片。").setPositiveButton("關閉",null).show();}
  private void clearThumbs(){resultGeneration = ScanService.clearCacheAsync(this);}
  private File cacheFile(){return new File(getFilesDir(),"scan-cache.json");}
  public void saveScanCache(Scanner.Result res){
@@ -1253,7 +1250,7 @@ public int getItemCount() { return data.size(); }
    org.json.JSONObject root=new org.json.JSONObject(out.toString("UTF-8"));
    Scanner.Result res=new Scanner.Result();org.json.JSONArray all=root.getJSONArray("all");
    for(int i=0;i<all.length();i++){
-    org.json.JSONObject o=all.getJSONObject(i);Scanner.Item item=new Scanner.Item();item.uri=Uri.parse(o.getString("uri"));item.name=o.optString("name","");item.mime=o.optString("mime",null);item.path=o.optString("path","");item.size=o.optLong("size",0);item.duration=o.optLong("duration",0);item.video=o.optBoolean("video",false);item.removed=o.optBoolean("removed",false);
+    org.json.JSONObject o=all.getJSONObject(i);Scanner.Item item=new Scanner.Item();item.uri=Uri.parse(o.getString("uri"));item.name=o.optString("name","");item.mime=o.optString("mime",null);item.path=o.optString("path","");item.size=o.optLong("size",0);item.duration=o.optLong("duration",0);item.width=o.optInt("width",0);item.height=o.optInt("height",0);item.modified=o.optLong("modified",0);item.video=o.optBoolean("video",false);item.removed=o.optBoolean("removed",false);
     if(o.has("thumb"))item.thumb=new java.io.File(o.getString("thumb"));res.all.add(item);
    }
    res.exact.addAll(jsonToGroups(root.getJSONArray("exact"),res.all));res.similar.addAll(jsonToGroups(root.getJSONArray("similar"),res.all));res.people.addAll(jsonToGroups(root.getJSONArray("people"),res.all));if(root.has("partial"))res.partial.addAll(jsonToGroups(root.getJSONArray("partial"),res.all));
@@ -1276,7 +1273,7 @@ public int getItemCount() { return data.size(); }
   for(int i=0;i<arr.length();i++){
    JSONObject o=arr.getJSONObject(i);Scanner.Group g=new Scanner.Group(o.optString("title",""));if(o.has("face"))g.face=new File(o.getString("face"));
    JSONArray items=o.getJSONArray("items");for(int j=0;j<items.length();j++){int idx=items.getInt(j);if(idx>=0&&idx<allItems.size())g.items.add(allItems.get(idx));}
-   JSONArray inside=o.optJSONArray("inside");
+   JSONArray inside=o.optJSONArray("within");
    if(inside!=null)for(int j=0;j<inside.length();j++){JSONArray p=inside.getJSONArray(j);int a=p.getInt(0),b=p.getInt(1);if(a>=0&&b>=0&&a<allItems.size()&&b<allItems.size())g.inside.add(new Scanner.Item[]{allItems.get(a),allItems.get(b)});}
    list.add(g);
   }
@@ -1294,7 +1291,7 @@ public int getItemCount() { return data.size(); }
  }
 
  protected void onDestroy(){
-  dead=true;
+  dead=true;if(current==this)current=null;
   ScanService.removeListener(this);
     super.onDestroy();
  }

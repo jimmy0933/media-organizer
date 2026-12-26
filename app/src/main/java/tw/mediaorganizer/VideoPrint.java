@@ -131,10 +131,12 @@ public final class VideoPrint {
   return s/(double)(b-a+1)<4*24&&max<4*40;
  }
 
- /** 一段連續的共用內容。時間單位毫秒；holeA/holeB 是段內相鄰相符畫面的最大間隔。 */
+ /** 一段連續的共用內容。時間單位毫秒。 */
  public static final class Segment {
-  public final int frames,startA,endA,startB,endB,holeA,holeB;
-  Segment(int n,int sa,int ea,int sb,int eb,int ha,int hb){frames=n;startA=sa;endA=ea;startB=sb;endB=eb;holeA=ha;holeB=hb;}
+  public final int frames,startA,endA,startB,endB;
+  /** B 的時間減 A 的時間（相符畫面的中位數）。 */
+  public final int offset;
+  Segment(int n,int sa,int ea,int sb,int eb,int off){frames=n;startA=sa;endA=ea;startB=sb;endB=eb;offset=off;}
  }
  /** 兩支影片共用的內容；segments 第一段屬於相符最多的位移，startA…endB 是第一段的時間。 */
  public static final class Match {
@@ -340,15 +342,12 @@ public final class VideoPrint {
    return all;
   }
   private Segment segment(long[] win,int s,int e){
-   int[] ga=new int[e-s],gb=new int[e-s];
-   for(int i=s;i<e;i++){ga[i-s]=tm[(int)(win[i]>>>32)];gb[i-s]=tm[(int)win[i]];}
-   Arrays.sort(gb);
-   int na=1,nb=1,ha=0,hb=0;
-   for(int i=1;i<ga.length;i++){
-    if(ga[i]!=ga[i-1]){na++;ha=Math.max(ha,ga[i]-ga[i-1]);}
-    if(gb[i]!=gb[i-1]){nb++;hb=Math.max(hb,gb[i]-gb[i-1]);}
-   }
-   return new Segment(Math.min(na,nb),ga[0],ga[ga.length-1],gb[0],gb[gb.length-1],ha,hb);
+   int[] ga=new int[e-s],gb=new int[e-s],off=new int[e-s];
+   for(int i=s;i<e;i++){ga[i-s]=tm[(int)(win[i]>>>32)];gb[i-s]=tm[(int)win[i]];off[i-s]=gb[i-s]-ga[i-s];}
+   Arrays.sort(gb);Arrays.sort(off);
+   int na=1,nb=1;
+   for(int i=1;i<ga.length;i++){if(ga[i]!=ga[i-1])na++;if(gb[i]!=gb[i-1])nb++;}
+   return new Segment(Math.min(na,nb),ga[0],ga[ga.length-1],gb[0],gb[gb.length-1],off[off.length/2]);
   }
  }
 
@@ -368,18 +367,42 @@ public final class VideoPrint {
   return sum;
  }
 
+ /** 差這麼多位元以內當作同一時間的同一畫面；只用在時間已對齊的畫面，所以比找候選時寬。 */
+ static final int ALIGNED_BITS=18;
+ /** 取樣比這更疏（超過 30 分鐘的影片）時，空檔太大，無法保證沒有獨有內容。 */
+ static final int MAX_CHECK_STEP_MS=2500;
  /**
-  * B（或 A）的內容是否整支都出現在另一支裡。供「可以刪除哪一支」使用，寧可漏判也不誤判：
-  * 頭尾與中間沒對上的部分都要很短，而且相符的畫面要夠多；翻轉的版本不算。
+  * B（或 A）的內容是否整支都出現在另一支裡。供「可以刪除哪一支」使用，寧可漏判也不誤判。
+  * 取樣較疏的一方逐張到另一方的對應時間找同一畫面：至少 85% 找得到，且只容許單獨一張落空；
+  * 頭尾沒對上、沒取到畫面（全黑）的空檔太長、左右翻轉，都不算。約 4 秒以內的差異仍可能看不出來。
   */
  public static boolean contained(Match m,boolean ofB,Print inner,Print outer,long durationMs){
-  if(m.mirrored||durationMs<=0)return false;
-  int step=Math.max(stepMs(inner),stepMs(outer));
-  int frames=0,hole=0;for(Segment s:m.segments){frames+=s.frames;hole=Math.max(hole,ofB?s.holeB:s.holeA);}
-  if(hole>Math.max(6000,4*step))return false;
-  long covered=covered(m,ofB,step,durationMs);
-  if(durationMs-covered>Math.max(1000,Math.min(durationMs/20,10_000)))return false;
-  return frames*4L*step>=covered;
+  if(m.mirrored||durationMs<=0||inner.size()<3)return false;
+  int si=stepMs(inner),so=stepMs(outer),coarse=Math.max(si,so);
+  if(coarse>MAX_CHECK_STEP_MS)return false;
+  boolean byInner=si>=so;Print probe=byInner?inner:outer,other=byInner?outer:inner;
+  int reach=Math.min(si,so)+700;
+  long edge=coarse+1200,hole=2L*coarse+700;
+  for(Segment s:m.segments){
+   // 以每一段的時間差各試一次；整支包含時，只需要一個時間差就能解釋整支
+   long toOuter=ofB?-(long)s.offset:s.offset,last=0;
+   int total=0,hit=0;boolean ok=true;
+   for(int i=0;i<probe.size();i++){
+    long t=byInner?probe.timeMs[i]:probe.timeMs[i]-toOuter; // 內層的時間
+    if(t<0||t>durationMs)continue;
+    total++;
+    if(!near(other,probe.timeMs[i]+(byInner?toOuter:-toOuter),reach,probe.hash[i]))continue;
+    if(t-last>(hit==0?edge:hole)){ok=false;break;}
+    hit++;last=t;
+   }
+   if(ok&&hit>=3&&durationMs-last<=edge&&hit*100>=total*85)return true;
+  }
+  return false;
+ }
+ private static boolean near(Print p,long at,int reach,long hash){
+  int k=Arrays.binarySearch(p.timeMs,(int)Math.max(0,Math.min(Integer.MAX_VALUE,at-reach)));if(k<0)k=-k-1;
+  for(;k<p.size()&&p.timeMs[k]<=at+reach;k++)if(Long.bitCount(hash^p.hash[k])<=ALIGNED_BITS)return true;
+  return false;
  }
 
  /**

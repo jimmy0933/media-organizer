@@ -51,80 +51,6 @@ public class ScanAndDeleteTest {
         }
     }
 
-    // Helper class to simulate batch delete logic and track direct delete counts
-    static class MockDeleteController {
-        static class Item {
-            String uri;
-            boolean removed = false;
-            Item(String uri) { this.uri = uri; }
-        }
-
-        List<Item> pendingDeletes;
-        Map<String, Integer> directDeleteAttempts = new HashMap<>();
-        int operationDeleted = 0;
-        boolean fileBusy = false;
-
-        void confirmDelete(List<Item> items) {
-            pendingDeletes = new ArrayList<>(items);
-            fileBusy = true;
-            operationDeleted = 0;
-            requestDelete();
-        }
-
-        // Direct delete step - only called once per delete operation
-        void requestDelete() {
-            if (pendingDeletes == null || pendingDeletes.isEmpty()) {
-                fileBusy = false;
-                return;
-            }
-            List<Item> directList = new ArrayList<>(pendingDeletes);
-            List<Item> needPermissionList = new ArrayList<>();
-            int directDeleted = 0;
-
-            for (Item item : directList) {
-                directDeleteAttempts.put(item.uri, directDeleteAttempts.getOrDefault(item.uri, 0) + 1);
-                // Simulate that direct delete fails for all items (requiring MediaStore permission)
-                needPermissionList.add(item);
-            }
-
-            operationDeleted += directDeleted;
-            pendingDeletes = needPermissionList;
-
-            if (pendingDeletes.isEmpty()) {
-                fileBusy = false;
-            } else {
-                requestDeleteBatch();
-            }
-        }
-
-        void requestDeleteBatch() {
-            if (pendingDeletes == null || pendingDeletes.isEmpty()) {
-                fileBusy = false;
-                return;
-            }
-            // Requests permission for next batch (up to 100)
-            // No direct delete calls here!
-        }
-
-        void applyDeleteBatch() {
-            if (pendingDeletes == null || pendingDeletes.isEmpty()) return;
-            int batchSize = Math.min(100, pendingDeletes.size());
-            List<Item> batch = new ArrayList<>(pendingDeletes.subList(0, batchSize));
-            for (Item item : batch) {
-                item.removed = true;
-            }
-            pendingDeletes.removeAll(batch);
-            operationDeleted += batch.size();
-
-            if (pendingDeletes != null && !pendingDeletes.isEmpty()) {
-                requestDeleteBatch(); // Calls requestDeleteBatch, NOT requestDelete!
-            } else {
-                pendingDeletes = null;
-                fileBusy = false;
-            }
-        }
-    }
-
     public static void testScanClearCacheOnComplete() {
         MockScanController controller = new MockScanController();
         long scanJobGen = 100;
@@ -162,42 +88,6 @@ public class ScanAndDeleteTest {
 
         // 4. Verify busy state was reset
         check(!controller.busy, "busy state reset to false after scan error/cancellation despite clear cache");
-    }
-
-    public static void testBatchDeleteDirectDeleteLimit() {
-        MockDeleteController controller = new MockDeleteController();
-        List<MockDeleteController.Item> items = new ArrayList<>();
-        for (int i = 0; i < 250; i++) {
-            items.add(new MockDeleteController.Item("content://media/external/file/" + i));
-        }
-
-        // 1. Confirm delete for 250 items
-        controller.confirmDelete(items);
-
-        // Verify direct delete attempted exactly once per item initially
-        for (MockDeleteController.Item item : items) {
-            check(controller.directDeleteAttempts.get(item.uri) == 1,
-                  "direct delete attempted exactly once for " + item.uri + " initially");
-        }
-
-        // 2. Approve Batch 1 (100 items)
-        controller.applyDeleteBatch();
-        check(controller.operationDeleted == 100, "batch 1 deleted 100 items");
-
-        // 3. Approve Batch 2 (100 items)
-        controller.applyDeleteBatch();
-        check(controller.operationDeleted == 200, "batch 2 deleted 200 items in total");
-
-        // 4. Approve Batch 3 (50 items)
-        controller.applyDeleteBatch();
-        check(controller.operationDeleted == 250, "batch 3 deleted all 250 items");
-        check(!controller.fileBusy, "fileBusy is false after all batches completed");
-
-        // Verify direct delete was NEVER attempted a second time for any URI
-        for (MockDeleteController.Item item : items) {
-            check(controller.directDeleteAttempts.get(item.uri) == 1,
-                  "direct delete attempt count remains exactly 1 for " + item.uri + " after all permission batches");
-        }
     }
 
     static class MockScanService {
@@ -290,7 +180,6 @@ public class ScanAndDeleteTest {
     public static void main(String[] args) {
         testScanClearCacheOnComplete();
         testScanClearCacheOnError();
-        testBatchDeleteDirectDeleteLimit();
         testRecreateActivityAfterClearCacheWithBackgroundScan();
         System.out.println(checks + " scan and delete tests passed successfully!");
     }

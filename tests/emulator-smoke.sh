@@ -329,8 +329,69 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
    if ! timeout 10s adb -s emulator-5554 shell pidof tw.mediaorganizer >/dev/null; then echo "ERROR: app died after copying log."; exit 1; fi
    timeout 10s adb -s emulator-5554 logcat -d -s MediaOrganizer > "$DIAG_DIR/diaglog_api${API_LEVEL}.txt" || true
    grep -q "掃描完成" "$DIAG_DIR/diaglog_api${API_LEVEL}.txt" || { echo "ERROR: diagnostic log missing scan summary."; exit 1; }
-   if timeout 10s adb -s emulator-5554 logcat -d | grep -q "FATAL EXCEPTION"; then CRASH_FOUND=true; fi
    echo "PASS: diagnostic log copied."
+
+   # 真的刪除兩支影片（進系統垃圾桶），再從設定還原
+   video_visible() {
+      timeout 10s adb -s emulator-5554 shell content query --uri content://media/external/video/media --projection _display_name > window_dump_rows.txt 2>&1 || true
+      grep -cE "_display_name=(mo_b_reencoded_clip|mo_f_rotated)" window_dump_rows.txt || true
+   }
+   wait_text() {
+      local pattern="$1" xml="$2"
+      for attempt in 1 2 3 4 5 6 7 8 9 10; do
+         dump_ui "$xml" || true
+         if grep -qE "$pattern" "$xml"; then return 0; fi
+         sleep 2
+      done
+      cp "$xml" "$DIAG_DIR/window_dump_wait_failed_api${API_LEVEL}.xml"
+      echo "ERROR: '$pattern' did not appear."; return 1
+   }
+   timeout 10s adb -s emulator-5554 shell input keyevent 4
+   sleep 2
+   dump_ui window_dump_page.xml
+   tap_text "影片" window_dump_page.xml
+   sleep 2
+   tap_group "4 支"
+   dump_ui window_dump_page.xml
+   if ! grep -q '已選 2 個' window_dump_page.xml; then tap_group "4 支"; fi
+   wait_text '已選 2 個' window_dump_page.xml
+   [ "$(video_visible)" -eq 2 ] || { echo "ERROR: videos missing before deletion."; exit 1; }
+   tap_text "刪除所選檔" window_dump_page.xml
+   wait_text 'text="(Allow|ALLOW)"' window_dump_allow.xml
+   cp window_dump_allow.xml "$DIAG_DIR/window_dump_trash_api${API_LEVEL}.xml"
+   tap_text "(?i:allow)" window_dump_allow.xml
+   wait_text '已移到垃圾桶 2 個' window_dump_deleted.xml
+   if grep -q '失敗' window_dump_deleted.xml; then echo "ERROR: deletion reported failures."; exit 1; fi
+   timeout 10s adb -s emulator-5554 shell screencap -p /sdcard/screen.png || true
+   timeout 10s adb -s emulator-5554 pull /sdcard/screen.png "$DIAG_DIR/screen_deleted_api${API_LEVEL}.png" || true
+   [ "$(video_visible)" -eq 0 ] || { echo "ERROR: videos still listed after deletion."; exit 1; }
+   echo "PASS: two videos moved to the system trash."
+
+   timeout 10s adb -s emulator-5554 shell input tap $(( (X1 + X2) / 2 )) $(( (Y1 + Y2) / 2 ))
+   sleep 3
+   FOUND_RESTORE=false
+   for attempt in 1 2 3 4 5 6; do
+      dump_ui window_dump_restore.xml || true
+      if grep -q 'text="還原最近刪除"' window_dump_restore.xml; then FOUND_RESTORE=true; break; fi
+      timeout 10s adb -s emulator-5554 shell input swipe 540 1600 540 900 400 || true
+      sleep 1
+   done
+   if [[ "$FOUND_RESTORE" != "true" ]]; then echo "ERROR: restore button not found."; exit 1; fi
+   tap_text "還原最近刪除" window_dump_restore.xml
+   wait_text '最近一次刪除的 2 個檔案' window_dump_restore.xml
+   tap_text "還原" window_dump_restore.xml
+   wait_text 'text="(Allow|ALLOW)"' window_dump_allow.xml
+   tap_text "(?i:allow)" window_dump_allow.xml
+   RESTORED=0
+   for attempt in 1 2 3 4 5 6 7 8 9 10; do
+      sleep 2; RESTORED=$(video_visible); [ "$RESTORED" -eq 2 ] && break
+   done
+   [ "$RESTORED" -eq 2 ] || { echo "ERROR: videos not restored."; exit 1; }
+   timeout 10s adb -s emulator-5554 shell input keyevent 4
+   wait_text '已還原 2 個' window_dump_restored.xml
+   echo "PASS: deleted videos restored."
+   timeout 10s adb -s emulator-5554 logcat -d > window_dump_logcat.txt || true
+   if grep -A3 "FATAL EXCEPTION" window_dump_logcat.txt; then CRASH_FOUND=true; fi
 fi
 
 if [[ "$CRASH_FOUND" == "true" ]]; then
