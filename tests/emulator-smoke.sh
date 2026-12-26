@@ -408,11 +408,19 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
       echo "ERROR: log '$pattern' did not appear."; tail -20 "$DIAG_DIR/${name}_api${API_LEVEL}.txt"; return 1
    }
    media_rows() { timeout 10s adb -s emulator-5554 shell content query --uri "content://media/external/$1/media" --projection _display_name:_size 2>/dev/null | grep "$2" | grep -cE "_size=[1-9]" || true; }
+   # 舊版系統只登記新放入的檔案：重掃整個儲存空間會和 Google Play 服務的索引互鎖，媒體庫好幾分鐘都不能用
+   register_media() {
+      if [ "$API_LEVEL" -ge 33 ]; then
+         timeout 30s adb -s emulator-5554 shell content call --uri content://media --method scan_volume --arg external_primary >/dev/null 2>&1 || true
+      else
+         timeout 150s adb -s emulator-5554 shell "for f in $1; do am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://\$f; done" >/dev/null 2>&1 || true
+      fi
+   }
    wait_media() {
-      local kind="$1" prefix="$2" want="$3" rows=0
-      for attempt in $(seq 1 30); do
+      local kind="$1" prefix="$2" want="$3" files="$4" rows=0
+      for attempt in $(seq 1 40); do
          rows=$(media_rows "$kind" "$prefix"); [ "$rows" -ge "$want" ] && return 0
-         if [ $((attempt % 5)) -eq 0 ]; then timeout 30s adb -s emulator-5554 shell content call --uri content://media --method scan_volume --arg external_primary >/dev/null 2>&1 || true; fi
+         if [ $((attempt % 15)) -eq 3 ]; then register_media "$files"; fi
          sleep 2
       done
       echo "ERROR: only $rows of $want '$prefix' files listed."; return 1
@@ -427,7 +435,7 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
    timeout 120s adb -s emulator-5554 push dist/test-photos /data/local/tmp/ >/dev/null
    timeout 10s adb -s emulator-5554 shell mkdir -p /storage/emulated/0/Pictures/mo_smoke
    timeout 120s adb -s emulator-5554 shell "cp /data/local/tmp/test-photos/*.png /storage/emulated/0/Pictures/mo_smoke/"
-   wait_media images mo_photo_ "$PHOTOS"
+   wait_media images mo_photo_ "$PHOTOS" "/storage/emulated/0/Pictures/mo_smoke/*.png"
 
    timeout 10s adb -s emulator-5554 logcat -c || true
    wait_text 'text="開始掃描"' window_dump_page.xml
@@ -458,7 +466,7 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
    # 背景掃描：影片複製成很多份，讓掃描夠久
    COPIES=60
    timeout 120s adb -s emulator-5554 shell "for i in \$(seq 1 $COPIES); do cp $MO_DIR/mo_d_compilation.mp4 $MO_DIR/bg_copy_\$i.mp4; done"
-   wait_media video bg_copy_ "$COPIES"
+   wait_media video bg_copy_ "$COPIES" "$MO_DIR/bg_copy_*.mp4"
    if [ "$API_LEVEL" -ge 33 ]; then timeout 10s adb -s emulator-5554 shell pm grant tw.mediaorganizer android.permission.POST_NOTIFICATIONS; fi
    if [ "$API_LEVEL" -ge 35 ]; then
       # 把系統的背景時限從 6 小時縮成 5 秒
