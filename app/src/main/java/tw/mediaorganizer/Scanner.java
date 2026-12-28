@@ -59,8 +59,8 @@ final class Scanner {
   /** 進入新階段：一定要顯示，不受更新頻率限制。 */
   void phase(String s);
   boolean cancelled();void onPartialResult(Result partial);}
- final Context context;final Progress progress;final boolean people;final int bits;final double faceThreshold;final Set<String> sourceFilters;final int mediaType;final long generation;
- Scanner(Context c,Progress p,boolean f,int b,double t,Set<String> srcs,int m,long gen){context=c;progress=p;people=f;bits=b;faceThreshold=t;sourceFilters=srcs!=null?srcs:Collections.emptySet();mediaType=m;generation=gen;}
+ final Context context;final Progress progress;final boolean people;final int bits;final double faceThreshold;final Set<String> sourceFilters;final int mediaType;
+ Scanner(Context c,Progress p,boolean f,int b,double t,Set<String> srcs,int m){context=c;progress=p;people=f;bits=b;faceThreshold=t;sourceFilters=srcs!=null?srcs:Collections.emptySet();mediaType=m;}
  private void check(Result result)throws InterruptedException{if(progress!=null&&(progress.cancelled()||Thread.currentThread().isInterrupted())){progress.onPartialResult(result.snapshot());throw new InterruptedException();}}
  Result run()throws Exception{
   Result result=new Result();
@@ -275,7 +275,7 @@ final class Scanner {
  private void tidyCache(Result result){
   try{
    Set<String> keep=null;
-   if(mediaType==0&&sourceFilters.isEmpty()){keep=new HashSet<>();synchronized(result){for(Item it:result.all)keep.add(it.uri.toString());}}
+   if(sawEverything()){keep=new HashSet<>();synchronized(result){for(Item it:result.all)keep.add(it.uri.toString());}}
    cache.compact(keep);
    Set<String> used=cache.thumbNames();
    synchronized(result){for(Item it:result.all)if(it.thumb!=null)used.add(it.thumb.getName());for(Group g:result.people)if(g.face!=null)used.add(g.face.getName());}
@@ -283,6 +283,14 @@ final class Scanner {
    if(files!=null)for(File f:files)if(!used.contains(f.getName())&&f.delete())removed++;
    DiagLog.log("快取整理 · 保留 "+cache.size()+" 筆 · 清掉舊縮圖 "+removed+" 個");
   }catch(IOException|RuntimeException e){DiagLog.error("快取整理",e);}
+ }
+ /** 這次有沒有看到整個相簿。只看到一部分時（篩選、部分授權、查詢失敗），沒看到的檔案不代表已刪除。 */
+ private boolean queryFailed;
+ private boolean sawEverything(){
+  if(mediaType!=0||!sourceFilters.isEmpty()||queryFailed)return false;
+  String[] needed=android.os.Build.VERSION.SDK_INT>=33?new String[]{"android.permission.READ_MEDIA_IMAGES","android.permission.READ_MEDIA_VIDEO"}:new String[]{"android.permission.READ_EXTERNAL_STORAGE"};
+  for(String p:needed)if(context.checkSelfPermission(p)!=android.content.pm.PackageManager.PERMISSION_GRANTED)return false;
+  return true;
  }
  private static int find(int[] p,int x){while(p[x]!=x){p[x]=p[p[x]];x=p[x];}return x;}
  private void query(Result result,boolean video)throws InterruptedException{
@@ -303,8 +311,8 @@ final class Scanner {
   }
   String[] selectionArgs=selectionArgsList.isEmpty()?null:selectionArgsList.toArray(new String[0]);
   try(Cursor cursor=context.getContentResolver().query(base,columns,selection.toString(),selectionArgs,"date_added DESC")){
-   if(cursor==null)return;while(cursor.moveToNext()){check(result);Item item=new Item();item.uri=ContentUris.withAppendedId(base,cursor.getLong(0));item.name=cursor.getString(1);item.mime=cursor.getString(2);item.size=cursor.getLong(3);item.path=cursor.getString(4);item.modified=cursor.getLong(5);item.width=cursor.getInt(6);item.height=cursor.getInt(7);item.video=video;item.duration=video?cursor.getLong(8):0;synchronized(result){result.all.add(item);}}
-  }catch(SecurityException e){progress.report((video?"影片":"圖片")+"讀取權限不足");}
+   if(cursor==null){queryFailed=true;return;}while(cursor.moveToNext()){check(result);Item item=new Item();item.uri=ContentUris.withAppendedId(base,cursor.getLong(0));item.name=cursor.getString(1);item.mime=cursor.getString(2);item.size=cursor.getLong(3);item.path=cursor.getString(4);item.modified=cursor.getLong(5);item.width=cursor.getInt(6);item.height=cursor.getInt(7);item.video=video;item.duration=video?cursor.getLong(8):0;synchronized(result){result.all.add(item);}}
+  }catch(SecurityException e){queryFailed=true;progress.report((video?"影片":"圖片")+"讀取權限不足");}
  }
  private String sha(Uri uri,Result result)throws IOException,InterruptedException,NoSuchAlgorithmException{
   MessageDigest digest=MessageDigest.getInstance("SHA-256");try(InputStream in=context.getContentResolver().openInputStream(uri)){

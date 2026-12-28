@@ -27,6 +27,9 @@ emulator -accel-check || true
 timeout 10s adb -s emulator-5554 shell input keyevent 82 || true
 timeout 60s adb -s emulator-5554 install -r dist/Media-Organizer.apk
 
+# 模擬器自己的桌面偶爾會沒回應，跳出的系統視窗會蓋住畫面；我們的閃退另外從記錄檢查
+timeout 10s adb -s emulator-5554 shell settings put global hide_error_dialogs 1 || true
+
 CRASH_FOUND=false
 
 for run_idx in {1..5}; do
@@ -215,6 +218,7 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
    timeout 10s adb -s emulator-5554 logcat -d -s MediaOrganizer > "$DIAG_DIR/video_prints_api${API_LEVEL}.txt" || true
    cat "$DIAG_DIR/video_prints_api${API_LEVEL}.txt"
    if [[ "$SCAN_DONE" != "true" ]]; then echo "ERROR: scan did not finish."; exit 1; fi
+   if grep -qE "人物模型無法啟動|人物分析失敗" window_dump_scan.xml; then echo "ERROR: face model did not run."; exit 1; fi
 
    SUMMARY_GROUPS=$(grep -oP '\d+(?= 組影片共用片段)' window_dump_scan.xml | head -1 || true)
    echo "Shared-segment groups in summary: ${SUMMARY_GROUPS:-none}"
@@ -448,6 +452,14 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
 
    timeout 10s adb -s emulator-5554 logcat -c || true
    open_settings
+   for attempt in 1 2 3; do timeout 10s adb -s emulator-5554 shell input swipe 1060 500 1060 1600 300 || true; sleep 1; done
+   wait_text 'text="選擇來源資料夾"' window_dump_opts.xml
+   tap_text "選擇來源資料夾" window_dump_opts.xml
+   wait_text 'text="Movies/mo_smoke"' window_dump_folders.xml
+   grep -q 'text="Pictures/mo_smoke"' window_dump_folders.xml || { echo "ERROR: photo folder missing from the list."; exit 1; }
+   tap_text "取消" window_dump_folders.xml
+   echo "PASS: folder list loaded."
+   wait_text 'text="嚴格（建議）"' window_dump_opts.xml
    tap_text "嚴格（建議）" window_dump_opts.xml
    wait_text 'text="一般"' window_dump_opts.xml
    tap_text "一般" window_dump_opts.xml
@@ -462,6 +474,16 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
    # 螢幕截圖檔可能在兩次掃描之間被測試覆寫；其餘 40 張照片和 7 支影片都要沿用
    [ "${REUSED:-0}" -ge $((PHOTOS + 7)) ] || { echo "ERROR: changing strictness re-analysed files (reused ${REUSED:-0})."; exit 1; }
    echo "PASS: changing strictness reuses all analysis."
+
+   # 重新啟動：背景載入上次結果後，畫面要顯示記錄並能開始掃描
+   timeout 10s adb -s emulator-5554 shell am force-stop tw.mediaorganizer
+   timeout 10s adb -s emulator-5554 logcat -c || true
+   timeout 30s adb -s emulator-5554 shell am start -W tw.mediaorganizer/.MainActivity
+   wait_log "載入上次記錄" relaunch 15
+   wait_text '已載入上次記錄' window_dump_page.xml
+   grep -q '共用片段的影片\|組影片共用片段' window_dump_page.xml || { echo "ERROR: last result not shown."; exit 1; }
+   grep "載入上次記錄" "$DIAG_DIR/relaunch_api${API_LEVEL}.txt"
+   echo "PASS: last result restored after relaunch."
 
    # 背景掃描：影片複製成很多份，讓掃描夠久
    COPIES=60

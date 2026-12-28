@@ -12,12 +12,6 @@ public final class Similarity {
   double color=Math.abs(a.r-b.r)+Math.abs(a.g-b.g)+Math.abs(a.b-b.b);
   return color<65;
  }
- public static double cosine(float[] a,float[] b){
-  if(a==null||b==null||a.length!=b.length)return -1;
-  double dot=0,na=0,nb=0;
-  for(int i=0;i<a.length;i++){if(!Float.isFinite(a[i])||!Float.isFinite(b[i]))return -1;dot+=a[i]*b[i];na+=a[i]*a[i];nb+=b[i]*b[i];}
-  return na>1e-12&&nb>1e-12?dot/Math.sqrt(na*nb):-1;
- }
  /** 正規化成長度 1，之後用 dot 就等於餘弦相似度；含無效數值或全零時回傳 null。 */
  public static float[] unit(float[] v){
   double n=0;for(float x:v){if(Float.isNaN(x)||Float.isInfinite(x))return null;n+=x*x;}

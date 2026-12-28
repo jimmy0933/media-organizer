@@ -26,7 +26,8 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
  private TextView[] tabButtons;
  private View footerContainer;
  private android.widget.Switch people,bgScan;private Spinner strictness,mediaTypeSpinner;private Button scan,move,deleteBtn,cancel;
- private final ExecutorService fileWorker=Executors.newSingleThreadExecutor();
+ /** 還在背景讀取上次的結果；讀完才能開始掃描。 */
+ private boolean loading;
  private volatile boolean dead,busy;private Scanner.Result result;
  private final LinkedHashSet<Scanner.Item> selected=new LinkedHashSet<>();private int mode=0,limit=20;
  private final Set<Object> expandedGroups = new HashSet<>();
@@ -242,24 +243,48 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
   mainContent.addView(footerContainer, new LinearLayout.LayoutParams(-1, -2));
 
   resultGeneration=ScanService.getGeneration();
-  Scanner.Result cached=loadScanCache();
-  if(cached!=null&&!cached.all.isEmpty()){
-   result=cached;
-   status.setText("已載入上次記錄\n" + cached.all.size() + " 個檔案 · " + cached.exact.size() + " 組重複 · " + cached.similar.size() + " 組相似 · " + cached.partial.size() + " 組影片共用片段");
-  }
   render();
-
   // 授權視窗還開著，或背景還在處理：等它回來，不重複要求授權
   if(!recreated)awaiting=false;
-  if(!awaiting&&!working)resumeOperation();
+  loadLastResult();
 
   tw.mediaorganizer.OperationController.getInstance().getFileWorker().execute(() -> {
       try { moves.promote(this::locate); } catch (Exception e) { DiagLog.error("復原紀錄整理", e); }
   });
  }
 
- private void selectSourceFolder(){
-  List<String> folders=getMediaSubfolders();
+ /** 大相簿的紀錄有好幾 MB，在背景讀取，畫面先出來。 */
+ private void loadLastResult(){
+  final long started=System.currentTimeMillis(),generation=resultGeneration;
+  final CharSequence hint=status.getText();
+  loading=true;scan.setEnabled(false);
+  if(cacheFile().exists())status.setText("正在載入上次記錄…");
+  final CharSequence waiting=status.getText();
+  new Thread(()->{
+   final long[] savedGeneration={-1};
+   final Scanner.Result cached=loadScanCache(savedGeneration);
+   ui(()->{
+    loading=false;
+    // 載入期間已經清除快取、或正在掃描時，不可用舊結果蓋掉
+    if(cached!=null&&result==null&&!ScanService.isScanning()&&ScanService.getGeneration()==generation&&adoptGeneration(savedGeneration[0])&&!cached.all.isEmpty()){
+     result=cached;
+     status.setText("已載入上次記錄\n" + cached.all.size() + " 個檔案 · " + cached.exact.size() + " 組重複 · " + cached.similar.size() + " 組相似 · " + cached.partial.size() + " 組影片共用片段");
+     DiagLog.log("載入上次記錄 · "+cached.all.size()+" 個檔案 · 耗時 "+(System.currentTimeMillis()-started)+"ms");
+    }else if(status.getText().toString().contentEquals(waiting))status.setText(hint);
+    updateSelection();render();
+    if(!awaiting&&!working)resumeOperation();
+   });
+  }).start();
+ }
+ /** 程式重新啟動後接續上次存檔的版本號；存檔不是目前這一版時不採用。 */
+ private boolean adoptGeneration(long saved){
+  if(saved<0)return true;
+  if(ScanService.getGeneration()==0){ScanService.setGeneration(saved);resultGeneration=saved;return true;}
+  return saved==ScanService.getGeneration();
+ }
+
+ private void selectSourceFolder(){withFolders(this::selectSourceFolder);}
+ private void selectSourceFolder(List<String> folders){
   if(folders.isEmpty()){
    Toast.makeText(this,"尚無媒體資料夾可選擇",Toast.LENGTH_SHORT).show();
    return;
@@ -281,6 +306,13 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
   else srcLabel.setText(" 來源：已選 "+sourceFilters.size()+" 個資料夾");
  }
 
+ private boolean listingFolders;
+ /** 資料夾清單要查整個媒體庫，在背景查完再顯示。 */
+ private void withFolders(java.util.function.Consumer<List<String>> then){
+  if(listingFolders)return;
+  listingFolders=true;
+  new Thread(()->{List<String> folders=getMediaSubfolders();ui(()->{listingFolders=false;then.accept(folders);});}).start();
+ }
  private List<String> getMediaSubfolders(){
   Set<String> subfolders=new TreeSet<>();
   try(android.database.Cursor c=getContentResolver().query(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),new String[]{"relative_path"},"_size > 0 AND relative_path IS NOT NULL",null,null)){
@@ -350,7 +382,7 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
 
  private void setBusy(boolean b){
   busy=b;
-  scan.setEnabled(!b&&!op().fileBusy());
+  scan.setEnabled(!b&&!loading&&!op().fileBusy());
   cancel.setEnabled(b);
   cancel.setVisibility(b ? View.VISIBLE : View.GONE);
   people.setEnabled(!b);
@@ -863,24 +895,27 @@ public int getItemCount() { return data.size(); }
  private void updateSelection(){
   long total=0;for(Scanner.Item i:selected)total+=i.size;
   selection.setText("已選 "+selected.size()+" 個 · "+format(total));
-  if(scan!=null)scan.setEnabled(!busy&&!op().fileBusy());
+  if(scan!=null)scan.setEnabled(!busy&&!loading&&!op().fileBusy());
   if(move!=null)move.setEnabled(!selected.isEmpty()&&!op().fileBusy());
   if(deleteBtn!=null)deleteBtn.setEnabled(!selected.isEmpty()&&!op().fileBusy());
   if(footerContainer!=null) footerContainer.setVisibility(selected.isEmpty() ? View.GONE : View.VISIBLE);
  }
  private void preview(Scanner.Item item){try{Intent intent=new Intent(Intent.ACTION_VIEW);intent.setDataAndType(item.uri,item.mime!=null?item.mime:item.video?"video/*":"image/*");intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivity(intent);}catch(ActivityNotFoundException e){new androidx.appcompat.app.AlertDialog.Builder(this).setMessage("手機沒有可開啟此媒體的應用程式。").setPositiveButton("確定",null).show();}}
- private String validateDestination(String input){
+ private String validateDestination(String input,List<String> existing){
   if(input==null)input="";input=input.trim();
   if(input.endsWith("/"))input=input.substring(0,input.length()-1);
   if(input.isEmpty()||input.equals(".")||input.equals("..")||input.matches(".*[*?\"<>|\\p{Cntrl}].*")||input.length()>120){status.setText("請填寫有效的資料夾名稱或路徑。");return null;}
-  List<String> existing=getMediaSubfolders();
   boolean isExistingOrRoot=existing.contains(input)||input.contains("/")||Arrays.asList("DCIM","Pictures","Movies","Download","Documents","Music").contains(input);
   String target=isExistingOrRoot?input+"/":"DCIM/"+input+"/";
   getPreferences(0).edit().putString("folder",input).apply();return target;
  }
  private void confirmMove(){
   if(selected.isEmpty()||op().fileBusy())return;
-  List<String> folders=getMediaSubfolders();
+  withFolders(this::confirmMove);
+ }
+ private void confirmMove(List<String> existing){
+  if(selected.isEmpty()||op().fileBusy())return;
+  List<String> folders=new ArrayList<>(existing);
   folders.add("[ 新增/手動輸入資料夾… ]");
   String[] items=folders.toArray(new String[0]);
   new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("選擇移入的目的資料夾").setItems(items,(dialog,which)->{
@@ -888,14 +923,14 @@ public int getItemCount() { return data.size(); }
     EditText input=new EditText(this);
     input.setHint("請輸入目的資料夾名稱");
     input.setText(getPreferences(0).getString("folder","整理收藏"));
-    new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("輸入目的資料夾名稱").setView(input).setPositiveButton("確定",(d,w)->promptMoveConfirmation(input.getText().toString())).setNegativeButton("取消",null).show();
+    new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("輸入目的資料夾名稱").setView(input).setPositiveButton("確定",(d,w)->promptMoveConfirmation(input.getText().toString(),existing)).setNegativeButton("取消",null).show();
    }else{
-    promptMoveConfirmation(items[which]);
+    promptMoveConfirmation(items[which],existing);
    }
   }).setNegativeButton("取消",null).show();
  }
- private void promptMoveConfirmation(String folderName){
-  String target=validateDestination(folderName);if(target==null)return;ArrayList<Scanner.Item> snapshot=new ArrayList<>(selected);
+ private void promptMoveConfirmation(String folderName,List<String> existing){
+  String target=validateDestination(folderName,existing);if(target==null)return;ArrayList<Scanner.Item> snapshot=new ArrayList<>(selected);
   new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("確認移動 "+snapshot.size()+" 個檔案").setMessage("目的地："+target+"\n移動後會離開原資料夾；不刪除重複檔。相似與人物分組請先確認。\n同名檔會加上識別碼，不覆蓋既有檔案。\n這次成功的移動會取代上次復原紀錄。").setNegativeButton("取消",null).setPositiveButton("移動",(d,w)->{op().setDestination(target);op().setPending(new ArrayList<>());for(Scanner.Item item:snapshot)if(!target.equals(item.path)){MoveRecord r=new MoveRecord();r.uri=item.uri;r.oldPath=item.path;r.oldName=item.name;r.newPath=target;r.newName=item.name;r.item=item;op().getPending().add(r);}op().setUndoing(false);op().setDeleting(false);op().setOperationHasSuccess(false);op().setOperationMoved(0);op().setOperationFailed(0);op().state.operationId=UUID.randomUUID().toString();op().setFileBusy(true);updateSelection();requestWrite();}).show();
  }
  private void confirmDelete(){
@@ -1243,7 +1278,7 @@ public int getItemCount() { return data.size(); }
   if(res==null)return;
   ScanService.saveScanCache(this, res, resultGeneration);
  }
- private Scanner.Result loadScanCache(){
+ private Scanner.Result loadScanCache(long[] savedGeneration){
   if(!cacheFile().exists())return null;
   try(java.io.InputStream in=new java.io.FileInputStream(cacheFile())){
    java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();byte[] b=new byte[4096];int n;while((n=in.read(b))>0)out.write(b,0,n);
@@ -1256,15 +1291,7 @@ public int getItemCount() { return data.size(); }
    res.exact.addAll(jsonToGroups(root.getJSONArray("exact"),res.all));res.similar.addAll(jsonToGroups(root.getJSONArray("similar"),res.all));res.people.addAll(jsonToGroups(root.getJSONArray("people"),res.all));if(root.has("partial"))res.partial.addAll(jsonToGroups(root.getJSONArray("partial"),res.all));
    res.unreadable=root.optInt("unreadable",0);res.faceFailures=root.optInt("faceFailures",0);res.faceError=root.optString("faceError","");
 
-   if(root.has("generation")) {
-       long cacheGen = root.getLong("generation");
-       if(ScanService.getGeneration() == 0) {
-           ScanService.setGeneration(cacheGen);
-        resultGeneration = cacheGen;
-       } else if (cacheGen != ScanService.getGeneration()) {
-           return null;
-       }
-   }
+   savedGeneration[0]=root.optLong("generation",-1);
    return res;
   }catch(Exception e){return null;}
  }

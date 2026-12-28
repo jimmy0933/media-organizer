@@ -57,7 +57,12 @@ jobs:
             echo "::error::KEYSTORE_BASE64 is not valid base64"; exit 1
           fi
           unset KEYSTORE_BASE64
-          gradle --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx2g :app:assembleRelease
+          # 模擬器需要 x86_64 元件，手機不需要：各建一份，下一步會核對兩份的程式碼相同
+          mkdir -p dist-emulator
+          gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx2g -PemulatorAbis :app:assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk dist-emulator/Media-Organizer.apk
+          gradle --max-workers=2 -Dorg.gradle.jvmargs=-Xmx2g :app:assembleRelease
+          gradle --stop
 
       - name: Copy Release APK
         run: |
@@ -91,8 +96,17 @@ jobs:
               assert model == expected_model, "APK model differs from source"
               packaged_abis = {p.split("/")[1] for p in apk.namelist()
                                if p.startswith("lib/") and p.endswith(".so")}
-              required_abis = {"arm64-v8a", "armeabi-v7a", "x86", "x86_64"}
-              assert required_abis <= packaged_abis, packaged_abis
+              assert packaged_abis == {"arm64-v8a", "armeabi-v7a"}, packaged_abis
+              def contents(z):
+                  return {i.filename: i.CRC for i in z.infolist()
+                          if not i.filename.startswith(("lib/", "META-INF/"))}
+              with zipfile.ZipFile("dist-emulator/Media-Organizer.apk") as emulator:
+                  assert contents(apk) == contents(emulator), "emulator APK differs from the phone APK"
+                  for name in apk.namelist():
+                      if name.startswith("lib/"):
+                          assert apk.getinfo(name).CRC == emulator.getinfo(name).CRC, name
+          size = os.path.getsize("dist/Media-Organizer.apk")
+          assert size < 11_000_000, f"APK grew to {size} bytes"
           run_url = ("https://github.com/" + os.environ["GITHUB_REPOSITORY"]
                      + "/actions/runs/" + os.environ["GITHUB_RUN_ID"])
           Path("dist/build-info.txt").write_text(
@@ -101,7 +115,7 @@ jobs:
               + "Model SHA-256: " + hashlib.sha256(model).hexdigest() + "\n"
               + "Native libraries: " + ", ".join(sorted(packaged_abis)) + "\n"
               + "Scope: logic tests and APK packaging.\n")
-          print("PASS APK package, SDK levels, model, and four native ABIs")
+          print("PASS APK package, SDK levels, model, phone ABIs, and emulator build match")
           PY
 
       - name: Upload APK and verification results
@@ -111,6 +125,15 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 90
+          compression-level: 0
+
+      - name: Upload emulator APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Emulator-Test-APK
+          path: dist-emulator/
+          if-no-files-found: error
+          retention-days: 10
           compression-level: 0
 
   smoke_test:
@@ -128,7 +151,7 @@ jobs:
       - name: Download APK Artifact
         uses: actions/download-artifact@v4
         with:
-          name: Media-Organizer-APK
+          name: Emulator-Test-APK
           path: dist/
 
       - name: Enable KVM

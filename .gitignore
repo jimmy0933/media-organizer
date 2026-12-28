@@ -6,3 +6,4 @@ dist/
 gradle-8.9
 gradle-8.9-bin.zip
 .video-eval/
+dist-emulator/

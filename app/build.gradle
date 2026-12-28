@@ -2,7 +2,10 @@ plugins { id 'com.android.application' }
 android {
  namespace 'tw.mediaorganizer'
  compileSdk 35
- defaultConfig { applicationId 'tw.mediaorganizer'; minSdk 30; targetSdk 35; versionCode 13; versionName '1.10.0' }
+ defaultConfig { applicationId 'tw.mediaorganizer'; minSdk 30; targetSdk 35; versionCode 14; versionName '1.11.0'
+  // 發佈版只含手機用的 ARM 元件；模擬器測試版以 -PemulatorAbis 另外加入 x86_64
+  ndk { abiFilters(*(['arm64-v8a', 'armeabi-v7a'] + (project.hasProperty('emulatorAbis') ? ['x86_64'] : []))) }
+ }
  compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
  buildFeatures { buildConfig false }
  // 正式簽章由環境變數提供（GitHub Secrets）；沒有時用公開的本地測試簽章，只供自己電腦上測試
@@ -12,6 +15,6 @@ android {
   if (releaseStore) official { storeFile file(releaseStore); storePassword System.getenv('KEYSTORE_PASSWORD'); keyAlias System.getenv('KEY_ALIAS'); keyPassword System.getenv('KEY_PASSWORD') }
   localTesting { storeFile file('../signing/local-testing.p12'); storePassword 'mediaorganizer-dev'; keyAlias 'mediaorganizer'; keyPassword 'mediaorganizer-dev' }
  }
- buildTypes { debug { signingConfig signingConfigs.localTesting }; release { signingConfig releaseStore ? signingConfigs.official : signingConfigs.localTesting; minifyEnabled false } }
+ buildTypes { debug { signingConfig signingConfigs.localTesting }; release { signingConfig releaseStore ? signingConfigs.official : signingConfigs.localTesting; minifyEnabled true; shrinkResources true; proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro' } }
 }
 dependencies { implementation 'org.tensorflow:tensorflow-lite:2.16.1'; implementation 'androidx.recyclerview:recyclerview:1.3.2'; implementation 'androidx.appcompat:appcompat:1.7.0'; constraints { implementation("org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22") { because("kotlin-stdlib-jdk7 is now a part of kotlin-stdlib") }; implementation("org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22") { because("kotlin-stdlib-jdk8 is now a part of kotlin-stdlib") } } }

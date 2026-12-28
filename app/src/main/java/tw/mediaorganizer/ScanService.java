@@ -139,7 +139,7 @@ public class ScanService extends Service {
                         ScanListener l = activeListener;
                         if (l != null) l.onPartialResult(partial, jobGen);
                     }
-                }, faces, new int[]{5, 8, 12}[setting], new double[]{.72, .65, .58}[setting], filters, mediaType, jobGen);
+                }, faces, new int[]{5, 8, 12}[setting], new double[]{.72, .65, .58}[setting], filters, mediaType);
 
                 Scanner.Result scanned = scanner.run();
                 currentSnapshot = scanned;
