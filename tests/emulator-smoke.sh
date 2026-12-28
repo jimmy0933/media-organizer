@@ -30,6 +30,9 @@ timeout 60s adb -s emulator-5554 install -r dist/Media-Organizer.apk
 # 模擬器自己的桌面偶爾會沒回應，跳出的系統視窗會蓋住畫面；我們的閃退另外從記錄檢查
 timeout 10s adb -s emulator-5554 shell settings put global hide_error_dialogs 1 || true
 
+# 之後會清空記錄，先留下開機階段的
+timeout 20s adb -s emulator-5554 logcat -d > "$DIAG_DIR/logcat_boot_api${API_LEVEL}.txt" || true
+
 CRASH_FOUND=false
 
 for run_idx in {1..5}; do
@@ -192,7 +195,19 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
          --projection _display_name:_size:duration > "$DIAG_DIR/mediastore_api${API_LEVEL}.txt" 2>&1 || true
       VIDEO_ROWS=$(grep "mo_" "$DIAG_DIR/mediastore_api${API_LEVEL}.txt" | grep -E "_size=[1-9]" | grep -cE "duration=[1-9]" || true)
       [ "$VIDEO_ROWS" -ge 7 ] && break
-      if [ $((attempt % 5)) -eq 0 ]; then rescan_videos; fi
+      # Android 11 模擬器開機後的系統掃描偶爾會把媒體庫資料庫鎖死，不會自己恢復：重新啟動媒體庫服務
+      # （此時 app 還沒有相簿權限，也還沒開始掃描）
+      if [ "$API_LEVEL" -lt 33 ] && [ $((attempt % 20)) -eq 12 ]; then
+         echo "MediaStore stuck (attempt $attempt); restarting the media provider."
+         timeout 20s adb -s emulator-5554 logcat -d > "$DIAG_DIR/logcat_media_stuck_api${API_LEVEL}.txt" || true
+         timeout 10s adb -s emulator-5554 shell pm list packages providers.media || true
+         for pkg in com.google.android.providers.media.module com.android.providers.media.module; do
+            timeout 10s adb -s emulator-5554 shell am force-stop "$pkg" || true
+         done
+         sleep 10
+         timeout 10s adb -s emulator-5554 shell ls "$MO_DIR" | head -8 || true
+         rescan_videos
+      elif [ $((attempt % 5)) -eq 0 ]; then rescan_videos; fi
       sleep 3
    done
    cat "$DIAG_DIR/mediastore_api${API_LEVEL}.txt"
