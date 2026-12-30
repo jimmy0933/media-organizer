@@ -45,6 +45,35 @@ final class KeepRules {
   for(List<Scanner.Item> g:groups){List<Scanner.Item> a=active(g);if(a.size()>1&&selected.containsAll(a))out.add(a);}
   return out;
  }
+ /**
+  * 「內容整支在另一支裡」的影片中，連包含它的那支也要一起刪、內容不會留下任何一份的。
+  * @param inside {被包含的, 包含它的}；exact 是內容完全相同的群組，留下任何一份就算保住
+  */
+ static Set<Scanner.Item> lost(List<Scanner.Item[]> inside,List<List<Scanner.Item>> exact,Set<Scanner.Item> selected){
+  Set<Scanner.Item> safe=new HashSet<>();boolean more=true;
+  while(more){
+   more=false;
+   for(Scanner.Item[] p:inside)if(kept(p[1],safe,selected)&&!kept(p[0],safe,selected)){safe.add(p[0]);more=true;}
+   for(List<Scanner.Item> g:exact){
+    boolean any=false;for(Scanner.Item i:g)any|=kept(i,safe,selected);
+    if(any)for(Scanner.Item i:g)if(!kept(i,safe,selected)){safe.add(i);more=true;}
+   }
+  }
+  Set<Scanner.Item> out=new LinkedHashSet<>();
+  for(Scanner.Item[] p:inside)if(goes(p[0],selected)&&goes(p[1],selected)&&!safe.contains(p[0]))out.add(p[0]);
+  return out;
+ }
+ private static boolean goes(Scanner.Item i,Set<Scanner.Item> selected){return !i.removed&&selected.contains(i);}
+ private static boolean kept(Scanner.Item i,Set<Scanner.Item> safe,Set<Scanner.Item> selected){return safe.contains(i)||(!i.removed&&!selected.contains(i));}
+ /** 取消勾選包含它們的影片（最長的優先），直到每支的內容都有留下。 */
+ static void keepContainers(List<Scanner.Item[]> inside,List<List<Scanner.Item>> exact,Set<Scanner.Item> selected){
+  Set<Scanner.Item> lost;
+  while(!(lost=lost(inside,exact,selected)).isEmpty()){
+   Scanner.Item first=lost.iterator().next();List<Scanner.Item> outers=new ArrayList<>();
+   for(Scanner.Item[] p:inside)if(p[0]==first&&goes(p[1],selected))outers.add(p[1]);
+   selected.remove(best(outers,VIDEO));
+  }
+ }
  /** 每組取消勾選最好的一份，直到沒有任何一組被整組刪除。 */
  static void keepOneEach(List<List<Scanner.Item>> groups,Set<Scanner.Item> selected){
   for(List<Scanner.Item> g:groups){

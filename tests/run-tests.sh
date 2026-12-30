@@ -43,7 +43,7 @@ javac -d .test-classes .test-classes/Uri.java .test-classes/FaceEngine.java app/
 # Compile Scanner because it depends on Similarity
 javac -cp .test-classes -d .test-classes .test-classes/Scanner.java
 
-javac -cp .test-classes -d .test-classes tests/SimilarityTest.java tests/VideoPrintTest.java tests/AnalysisCacheTest.java tests/LookaheadTest.java tests/ScanAndDeleteTest.java
+javac -cp .test-classes -d .test-classes tests/SimilarityTest.java tests/VideoPrintTest.java tests/AnalysisCacheTest.java tests/LookaheadTest.java tests/PhotoSimilarityTest.java tests/ScanAndDeleteTest.java
 
 # These store records as JSON, so they need the real org.json jar
 javac -cp ".test-classes:.test-classes/json-20231013.jar" -d .test-classes app/src/main/java/tw/mediaorganizer/{KeepRules,MoveJournal,TrashLog}.java tests/FileSafetyTest.java
@@ -52,5 +52,6 @@ java -cp .test-classes tw.mediaorganizer.SimilarityTest
 java -cp .test-classes tw.mediaorganizer.VideoPrintTest
 java -cp .test-classes tw.mediaorganizer.AnalysisCacheTest
 java -cp .test-classes tw.mediaorganizer.LookaheadTest
+java -Djava.awt.headless=true -cp .test-classes tw.mediaorganizer.PhotoSimilarityTest
 java -cp .test-classes tw.mediaorganizer.ScanAndDeleteTest
 java -cp ".test-classes:.test-classes/json-20231013.jar" tw.mediaorganizer.FileSafetyTest

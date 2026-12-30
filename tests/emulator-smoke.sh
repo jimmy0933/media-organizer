@@ -418,7 +418,6 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
    }
    no_crash
 
-   # ---- 多張照片同時分析；改「相似程度」後重掃不必重新分析；背景掃描 ----
    app_log() { timeout 20s adb -s emulator-5554 logcat -d -s MediaOrganizer > "$DIAG_DIR/$1_api${API_LEVEL}.txt" || true; }
    wait_log() {
       local pattern="$1" name="$2" tries="$3"
@@ -429,6 +428,64 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
       done
       echo "ERROR: log '$pattern' did not appear."; tail -20 "$DIAG_DIR/${name}_api${API_LEVEL}.txt"; return 1
    }
+   # ---- 真的移動兩支影片，再從設定復原 ----
+   video_paths() {
+      timeout 10s adb -s emulator-5554 shell content query --uri content://media/external/video/media --projection _display_name:relative_path > window_dump_rows.txt 2>&1 || true
+      grep -E "_display_name=(mo_b_reencoded_clip|mo_f_rotated_portrait)\.mp4," window_dump_rows.txt | grep -c "relative_path=$1" || true
+   }
+   wait_paths() {
+      for attempt in 1 2 3 4 5 6 7 8 9 10; do
+         [ "$(video_paths "$1")" -eq 2 ] && return 0
+         sleep 2
+      done
+      cat window_dump_rows.txt; echo "ERROR: videos are not in $1."; return 1
+   }
+   timeout 10s adb -s emulator-5554 logcat -c || true
+   wait_text 'text="開始掃描"' window_dump_page.xml
+   tap_text "開始掃描" window_dump_page.xml
+   wait_log "掃描完成" move_scan 60
+   sleep 2
+   dump_ui window_dump_page.xml
+   tap_text "影片" window_dump_page.xml
+   sleep 2
+   tap_group "4 支"
+   dump_ui window_dump_page.xml
+   if ! grep -q '已選 2 個' window_dump_page.xml; then tap_group "4 支"; fi
+   wait_text '已選 2 個' window_dump_page.xml
+   wait_paths "Movies/mo_smoke/"
+   tap_text "移到此資料夾" window_dump_page.xml
+   wait_text '選擇移入的目的資料夾' window_dump_move.xml
+   tap_text "\[ 新增/手動輸入資料夾… \]" window_dump_move.xml
+   wait_text '輸入目的資料夾名稱' window_dump_move.xml
+   tap_text "確定" window_dump_move.xml
+   wait_text 'text="移動"' window_dump_move.xml
+   grep -q '確認移動 2 個檔案' window_dump_move.xml || { echo "ERROR: unexpected move confirmation."; exit 1; }
+   tap_text "移動" window_dump_move.xml
+   wait_text 'text="(Allow|ALLOW)"' window_dump_allow.xml
+   tap_text "(?i:allow)" window_dump_allow.xml
+   wait_text '移動完成 · 成功 2 · 失敗 0' window_dump_moved.xml
+   wait_paths "DCIM/整理收藏/"
+   echo "PASS: two videos moved to another folder."
+   timeout 10s adb -s emulator-5554 shell input tap $(( (X1 + X2) / 2 )) $(( (Y1 + Y2) / 2 ))
+   sleep 3
+   for attempt in 1 2 3 4 5 6; do
+      dump_ui window_dump_undo.xml || true
+      if grep -q 'text="復原上次移動"' window_dump_undo.xml; then break; fi
+      timeout 10s adb -s emulator-5554 shell input swipe 540 1600 540 900 400 || true
+      sleep 1
+   done
+   tap_text "復原上次移動" window_dump_undo.xml
+   wait_text '將 2 個檔案移回原資料夾' window_dump_undo.xml
+   tap_text "復原" window_dump_undo.xml
+   wait_text 'text="(Allow|ALLOW)"' window_dump_allow.xml
+   tap_text "(?i:allow)" window_dump_allow.xml
+   wait_paths "Movies/mo_smoke/"
+   timeout 10s adb -s emulator-5554 shell input keyevent 4
+   wait_text '復原完成 · 成功 2 · 失敗 0' window_dump_undo.xml
+   echo "PASS: moved videos returned to the original folder."
+   no_crash
+
+   # ---- 多張照片同時分析；改「相似程度」後重掃不必重新分析；背景掃描 ----
    media_rows() { timeout 10s adb -s emulator-5554 shell content query --uri "content://media/external/$1/media" --projection _display_name:_size 2>/dev/null | grep "$2" | grep -cE "_size=[1-9]" || true; }
    # 舊版系統只登記新放入的檔案：重掃整個儲存空間會和 Google Play 服務的索引互鎖，媒體庫好幾分鐘都不能用
    register_media() {
@@ -502,6 +559,12 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
    grep -q '共用片段的影片\|組影片共用片段' window_dump_page.xml || { echo "ERROR: last result not shown."; exit 1; }
    grep "載入上次記錄" "$DIAG_DIR/relaunch_api${API_LEVEL}.txt"
    echo "PASS: last result restored after relaunch."
+   # 上面選過「一般」，重開後要還在
+   open_settings
+   grep -q 'text="一般"' window_dump_opts.xml || { echo "ERROR: similarity setting was not remembered."; exit 1; }
+   timeout 10s adb -s emulator-5554 shell input keyevent 4
+   wait_text 'text="開始掃描"' window_dump_page.xml
+   echo "PASS: settings remembered after relaunch."
 
    # 背景掃描：影片複製成很多份，讓掃描夠久
    COPIES=60

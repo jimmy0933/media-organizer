@@ -15,6 +15,8 @@ import java.util.zip.CRC32;
 final class AnalysisCache implements Closeable {
  /** 指紋、簽名或人臉特徵的算法有變就要加一，舊資料會整份作廢。 */
  static final int VERSION=1;
+ /** 照片簽名的算法版本；只有它改變時照片重算簽名，人臉和影片指紋照樣沿用。1 是 1.11.0 以前的取點算法。 */
+ private static final int PHOTO_VERSION=2;
  private static final int MAGIC=0x4D4F4143,MAX_RECORD=64<<20;
 
  static final class Entry {
@@ -127,7 +129,7 @@ final class AnalysisCache implements Closeable {
  private static byte[] encode(Entry e)throws IOException{
   ByteArrayOutputStream o=new ByteArrayOutputStream();DataOutputStream d=new DataOutputStream(o);
   d.writeUTF(e.uri);d.writeLong(e.size);d.writeLong(e.modified);text(d,e.sha);text(d,e.thumb);
-  d.writeBoolean(e.photo!=null);if(e.photo!=null){d.writeLong(e.photoHash);for(int i=0;i<5;i++)d.writeDouble(e.photo[i]);}
+  d.writeByte(e.photo!=null?PHOTO_VERSION:0);if(e.photo!=null){d.writeLong(e.photoHash);for(int i=0;i<5;i++)d.writeDouble(e.photo[i]);}
   d.writeDouble(e.faceThreshold);d.writeInt(e.faces.size());
   for(int i=0;i<e.faces.size();i++){float[] v=e.faces.get(i);d.writeInt(v.length);for(float x:v)d.writeFloat(x);text(d,e.faceThumbs.get(i));}
   d.writeLong(e.duration);d.writeInt(e.degradedTries);
@@ -138,7 +140,8 @@ final class AnalysisCache implements Closeable {
  private static Entry decode(byte[] b)throws IOException{
   DataInputStream d=new DataInputStream(new ByteArrayInputStream(b));Entry e=new Entry();
   e.uri=d.readUTF();e.size=d.readLong();e.modified=d.readLong();e.sha=text(d);e.thumb=text(d);
-  if(d.readBoolean()){e.photoHash=d.readLong();e.photo=new double[5];for(int i=0;i<5;i++)e.photo[i]=d.readDouble();}
+  int photo=d.readByte();
+  if(photo!=0){e.photoHash=d.readLong();e.photo=new double[5];for(int i=0;i<5;i++)e.photo[i]=d.readDouble();if(photo!=PHOTO_VERSION)e.photo=null;}
   e.faceThreshold=d.readDouble();int n=d.readInt();
   for(int i=0;i<n;i++){float[] v=new float[d.readInt()];for(int k=0;k<v.length;k++)v[k]=d.readFloat();e.faces.add(v);e.faceThumbs.add(text(d));}
   e.duration=d.readLong();e.degradedTries=d.readInt();

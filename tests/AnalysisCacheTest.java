@@ -25,6 +25,18 @@ public class AnalysisCacheTest {
   check(r.faceThreshold==.65&&r.faces.get(0)[1]==.2f&&r.faceThumbs.get(0).equals("/x/face1.jpg"),"faces survive reopen");
   AnalysisCache.Entry w=c.get(v.uri,200,6);
   check(w.duration==9000&&w.print.hash[1]==42&&w.print.timeMs[1]==1000&&w.degradedTries==1&&w.photo==null&&w.sha==null,"video print survives reopen");
+  // 1.11.0 以前存的照片簽名算法不同：只重算簽名，人臉與雜湊值沿用
+  byte[] raw=java.nio.file.Files.readAllBytes(f.toPath());int patched=0;
+  java.nio.ByteBuffer buf=java.nio.ByteBuffer.wrap(raw);
+  for(int pos=8;pos<raw.length;){
+   int len=buf.getInt(pos);
+   for(int i=pos+4;i+9<=pos+4+len;i++)if(raw[i]==2&&buf.getLong(i+1)==-7){raw[i]=1;patched++;}
+   java.util.zip.CRC32 crc=new java.util.zip.CRC32();crc.update(raw,pos+4,len);buf.putInt(pos+4+len,(int)crc.getValue());pos+=len+8;
+  }
+  File old=File.createTempFile("analysis-old",".bin");java.nio.file.Files.write(old.toPath(),raw);
+  AnalysisCache legacy=new AnalysisCache(old);AnalysisCache.Entry p=legacy.get(a.uri,100,5);
+  check(patched==1&&p!=null&&p.photo==null&&p.sha.equals("ab")&&p.faces.size()==1&&legacy.get(v.uri,200,6).print.hash[1]==42,"old photo signature is recomputed, everything else kept");
+  legacy.close();old.delete();
   check(c.get(a.uri,101,5)==null&&c.get(a.uri,100,9)==null,"changed file is analysed again");
   AnalysisCache.Entry a2=entry(a.uri,100,9);c.put(a2);c.close();
   c=new AnalysisCache(f);

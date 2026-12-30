@@ -118,7 +118,9 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
   header.addView(settingsBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
   mainContent.addView(header);
 
-  people=new android.widget.Switch(this);people.setChecked(true);
+  people=new android.widget.Switch(this);people.setChecked(getPreferences(0).getBoolean("people",true));
+  people.setOnCheckedChangeListener((v,checked)->getPreferences(0).edit().putBoolean("people",checked).apply());
+  sourceFilters.addAll(getPreferences(0).getStringSet("sources",Collections.emptySet()));
   bgScan=new android.widget.Switch(this);bgScan.setChecked(getPreferences(0).getBoolean("bg_scan",false));
   bgScan.setOnCheckedChangeListener((v,checked)->getPreferences(0).edit().putBoolean("bg_scan",checked).apply());
 
@@ -127,14 +129,16 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
   ArrayAdapter<String> mediaAdapter=new ArrayAdapter<String>(this,android.R.layout.simple_spinner_item,mediaTypes){public View getView(int p,View v,ViewGroup parent){TextView t=(TextView)super.getView(p,v,parent);t.setTextColor(TEXT);return t;}};
   mediaAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
   mediaTypeSpinner.setAdapter(mediaAdapter);
+  remember(mediaTypeSpinner,"media_type");
 
   strictness=new Spinner(this);
   String[] labels={"嚴格（建議）","一般","寬鬆（較多誤判）"};
   ArrayAdapter<String> mediaAdapter2=new ArrayAdapter<String>(this,android.R.layout.simple_spinner_item,labels){public View getView(int p,View v,ViewGroup parent){TextView t=(TextView)super.getView(p,v,parent);t.setTextColor(TEXT);return t;}};
   mediaAdapter2.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
   strictness.setAdapter(mediaAdapter2);
+  remember(strictness,"strictness");
 
-  srcLabel=text(" 來源：全部媒體",12);
+  srcLabel=text("",12);updateSrcLabel();
 
   LinearLayout actions=new LinearLayout(this);
   scan=button("開始掃描",this::requestScan);
@@ -291,7 +295,9 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
   }
   String[] items=folders.toArray(new String[0]);
   boolean[] checked=new boolean[items.length];
-  Set<String> tempFilters=new TreeSet<>(sourceFilters);
+  Set<String> tempFilters=new TreeSet<>();
+  // 已經不存在的資料夾在清單裡看不到，不要默默留著
+  for(String f:folders)if(sourceFilters.contains(f+"/"))tempFilters.add(f+"/");
   for(int i=0;i<items.length;i++)checked[i]=tempFilters.contains(items[i]+"/");
   new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("選擇來源資料夾（可多選）").setMultiChoiceItems(items,checked,(dialog,which,isChecked)->{
    String path=items[which]+"/";
@@ -300,7 +306,17 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
   }).setPositiveButton("確定",(d,w)->{sourceFilters.clear();sourceFilters.addAll(tempFilters);updateSrcLabel();}).setNeutralButton("全選/全部媒體",(d,w)->{sourceFilters.clear();updateSrcLabel();}).setNegativeButton("取消",null).show();
  }
 
+ /** 還原上次的選擇，之後有改就記住。 */
+ private void remember(Spinner spinner,String key){
+  int saved=getPreferences(0).getInt(key,0);
+  spinner.setSelection(saved>=0&&saved<spinner.getCount()?saved:0,false);
+  spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+   public void onItemSelected(AdapterView<?> p,View v,int pos,long id){getPreferences(0).edit().putInt(key,pos).apply();}
+   public void onNothingSelected(AdapterView<?> p){}
+  });
+ }
  private void updateSrcLabel(){
+  getPreferences(0).edit().putStringSet("sources",new HashSet<>(sourceFilters)).apply();
   if(sourceFilters.isEmpty())srcLabel.setText(" 來源：全部媒體");
   else if(sourceFilters.size()==1)srcLabel.setText(" 來源："+sourceFilters.iterator().next());
   else srcLabel.setText(" 來源：已選 "+sourceFilters.size()+" 個資料夾");
@@ -418,6 +434,7 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
    boolean full=Build.VERSION.SDK_INT<33||((mediaType!=2?permission("android.permission.READ_MEDIA_IMAGES"):true)&&(mediaType!=1?permission("android.permission.READ_MEDIA_VIDEO"):true));
    String summary="完成 · "+scanned.all.size()+" 個檔案 · "+scanned.exact.size()+" 組重複 · "+scanned.similar.size()+" 組相似 · "+scanned.partial.size()+" 組影片共用片段 · "+scanned.people.size()+" 組人物";
    if(!sourceFilters.isEmpty())summary+=" (來源: 已選 "+sourceFilters.size()+" 個資料夾)";
+   if(mediaType!=0)summary+=" ("+mediaTypeSpinner.getItemAtPosition(mediaType)+")";
    if(scanned.reused>0)summary+="\n沿用上次分析 "+scanned.reused+" 個，重新分析 "+Math.max(0,scanned.all.size()-scanned.reused)+" 個";
    if(!full)summary+="\n目前只有部分媒體授權；結果不涵蓋全手機。";
    if(scanned.videoPrints>0)summary+=String.format(java.util.Locale.US,"\n影片取樣 %d 支，共 %.0f 秒（平均每支 %.1f 秒）",scanned.videoPrints,scanned.videoPrintMs/1000.0,scanned.videoPrintMs/1000.0/scanned.videoPrints);
@@ -598,7 +615,8 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
              } else { face.setTag(null); face.setVisibility(View.GONE); faceLabel.setVisibility(View.GONE); }
              // 人物分頁沒有「重複」的意思，不提供整組勾選其餘
              v.findViewById(104).setVisibility(mode==2 ? View.GONE : View.VISIBLE);
-             ((Button)v.findViewById(104)).setText(mode==4 ? "選取整支重複的" : "選取其餘項目");
+             ((Button)v.findViewById(104)).setText(mode==4 ? "選取整支重複的" : mode==3 ? "勾選" : "選取其餘項目");
+             ((Button)v.findViewById(105)).setText(mode==3 ? "取消勾選" : "取消此組");
              v.findViewById(104).setOnClickListener(btn -> {
                  if(mode==4){
                      Set<Scanner.Item> extra=redundantVideos(item.group);
@@ -937,11 +955,14 @@ public int getItemCount() { return data.size(); }
   if(selected.isEmpty()||op().fileBusy())return;
   List<List<Scanner.Item>> groups=new ArrayList<>();
   if(result!=null)for(List<Scanner.Group> list:Arrays.asList(result.exact,result.similar,result.partial))for(Scanner.Group g:list)groups.add(g.items);
-  int wiped=KeepRules.wiped(groups,selected).size();
-  if(wiped==0){startDelete();return;}
-  new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("有 "+wiped+" 組會一份都不留")
-   .setMessage("目前的勾選包含這些群組的全部檔案。要每組保留最好的一份，還是仍要全部刪除？")
-   .setPositiveButton("每組保留一份",(d,w)->{KeepRules.keepOneEach(groups,selected);render();startDelete();})
+  List<List<Scanner.Item>> exact=new ArrayList<>();List<Scanner.Item[]> inside=new ArrayList<>();
+  if(result!=null){for(Scanner.Group g:result.exact)exact.add(g.items);for(Scanner.Group g:result.partial)inside.addAll(g.inside);}
+  int wiped=KeepRules.wiped(groups,selected).size(),lost=KeepRules.lost(inside,exact,selected).size();
+  if(wiped==0&&lost==0){startDelete();return;}
+  String why=(wiped>0?"有 "+wiped+" 組的檔案全部被勾選，一份都不會留下。\n":"")+(lost>0?"有 "+lost+" 支影片，連包含它完整內容的那支也被勾選了。\n":"");
+  new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("有些內容會一份都不留")
+   .setMessage(why+"\n要保留最完整的一份，還是仍要全部刪除？")
+   .setPositiveButton("保留一份",(d,w)->{KeepRules.keepOneEach(groups,selected);KeepRules.keepContainers(inside,exact,selected);render();startDelete();})
    .setNegativeButton("取消",null).setNeutralButton("仍要全部刪除",(d,w)->startDelete()).show();
  }
  private void startDelete(){

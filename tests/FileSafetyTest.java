@@ -48,6 +48,21 @@ public class FileSafetyTest {
   sel=set(longV,shortV);KeepRules.keepOneEach(Arrays.asList(Arrays.asList(shortV,longV)),sel);
   check(sel.equals(set(shortV)),"longer video kept");
 
+  // 短片在長片裡：同組還有別的影片，所以整組檢查抓不到
+  Scanner.Item clip=item(640,360,1,1),film=item(640,360,9,1),longer=item(640,360,20,1),twin=item(640,360,9,2),none=item(1,1,1,1);
+  clip.duration=10000;film.duration=60000;longer.duration=90000;for(Scanner.Item v:Arrays.asList(clip,film,longer,twin))v.video=true;
+  List<Scanner.Item[]> in=new ArrayList<>();in.add(new Scanner.Item[]{clip,film});
+  List<List<Scanner.Item>> dup=Arrays.asList(Arrays.asList(film,twin)),nodup=new ArrayList<>();
+  check(KeepRules.lost(in,nodup,set(clip)).isEmpty()&&KeepRules.lost(in,nodup,set(film)).isEmpty(),"deleting only one of the pair is fine");
+  check(KeepRules.wiped(Arrays.asList(Arrays.asList(clip,film,none)),set(clip,film)).isEmpty()&&KeepRules.lost(in,nodup,set(clip,film)).equals(set(clip)),"clip deleted together with its container is detected");
+  check(KeepRules.lost(in,dup,set(clip,film)).isEmpty()&&!KeepRules.lost(in,dup,set(clip,film,twin)).isEmpty(),"identical copy of the container keeps the content");
+  in.add(new Scanner.Item[]{film,longer});
+  check(KeepRules.lost(in,nodup,set(clip,film)).isEmpty(),"content kept through a longer container");
+  sel=set(clip,film,longer);KeepRules.keepContainers(in,nodup,sel);
+  check(KeepRules.lost(in,nodup,sel).isEmpty()&&sel.contains(clip)&&sel.size()<3,"keep-one unticks a container");
+  film.removed=true;in.remove(1);
+  check(KeepRules.lost(in,nodup,set(clip)).isEmpty(),"no warning for a container deleted earlier");
+
   check(!KeepRules.sharpEnough(item(640,360,1,1),item(426,240,1,1)),"360p clip is not replaced by a 240p video");
   check(KeepRules.sharpEnough(item(360,640,1,1),item(1920,1080,1,1))&&KeepRules.sharpEnough(item(640,360,1,1),item(640,352,1,1)),"sharper or similar video can replace a clip");
   check(KeepRules.sharpEnough(item(0,0,1,1),item(426,240,1,1)),"unknown resolution does not block");

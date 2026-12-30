@@ -418,8 +418,7 @@ final class Scanner {
   try(OutputStream out=new FileOutputStream(file)){thumb.compress(Bitmap.CompressFormat.JPEG,80,out);}finally{if(thumb!=bitmap)thumb.recycle();}return file;
  }
  private Similarity.Signature signature(Bitmap bitmap){
-  Bitmap tiny=Bitmap.createScaledBitmap(bitmap,9,8,true);int[] p=new int[72];tiny.getPixels(p,0,9,0,0,9,8);if(tiny!=bitmap)tiny.recycle();
-  long hash=0;double r=0,g=0,b=0,sum=0,sq=0;for(int y=0;y<8;y++)for(int x=0;x<9;x++){int c=p[y*9+x];r+=Color.red(c);g+=Color.green(c);b+=Color.blue(c);double gray=.299*Color.red(c)+.587*Color.green(c)+.114*Color.blue(c);sum+=gray;sq+=gray*gray;if(x<8){int d=p[y*9+x+1];double next=.299*Color.red(d)+.587*Color.green(d)+.114*Color.blue(d);if(gray>next)hash|=1L<<(y*8+x);}}
-  return new Similarity.Signature(hash,r/72,g/72,b/72,sq/72-Math.pow(sum/72,2),(double)bitmap.getWidth()/bitmap.getHeight());
+  int w=bitmap.getWidth(),h=bitmap.getHeight();int[] p=new int[w*h];bitmap.getPixels(p,0,w,0,0,w,h);
+  return Similarity.signature(p,w,h);
  }
 }
