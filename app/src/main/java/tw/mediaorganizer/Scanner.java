@@ -125,7 +125,7 @@ final class Scanner {
   Map<Item,Group> duplicate=new HashMap<>();for(Group g:hashes.values())if(g.items.size()>1)for(Item it:g.items)duplicate.put(it,g);
   Set<Group> listed=new HashSet<>();
   List<Similarity.Signature> repSignatures=new ArrayList<>();
-  List<Group> candidatePeople=new ArrayList<>();
+  List<Group> candidatePeople=new ArrayList<>();FaceIndex faceIndex=new FaceIndex();
   // 照片快、影片慢：先把照片全部分析完，照片的結果不必等影片
   List<Item> order=new ArrayList<>();
   synchronized(result){for(Item it:result.all)if(!it.video)order.add(it);for(Item it:result.all)if(it.video)order.add(it);}
@@ -163,15 +163,12 @@ final class Scanner {
       boolean hasFaceErr;synchronized(result){hasFaceErr=!result.faceError.isEmpty();}
       if(!hasFaceErr){
        for(FaceEngine.FaceSample f:item.faces){
-        Group best=null;double score=faceThreshold;
-        for(Group g:candidatePeople){
-         double s=Similarity.dot(f.vector,g.person);
-         if(s>=score){score=s;best=g;}
-        }
+        int known=faceIndex.find(f.vector,faceThreshold);
+        Group best=known<0?null:candidatePeople.get(known);
         if(best==null){
          best=new Group("疑似同一人物 · 請人工確認");
          best.person=f.vector;best.face=f.thumbnail;
-         candidatePeople.add(best);
+         candidatePeople.add(best);faceIndex.add(f.vector);
         }
         int before=best.items.size();
         best.addItem(item);

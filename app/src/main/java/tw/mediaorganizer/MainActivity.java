@@ -842,9 +842,14 @@ public int getItemCount() { return data.size(); }
   restoreLp.setMargins(0, dp(12), 0, 0);
   toolsCard.addView(restoreBtn, restoreLp);
 
-  Button cacheBtn = button("清除縮圖與分析快取", ()->{
-    selected.clear();result=null;clearThumbs();thumbCache.evictAll();status.setText("快取已清除，下次掃描會從頭分析。");render();
-  });
+  Button cacheBtn = button("清除縮圖與分析快取", ()->
+    // 重新分析可能要很久，避免誤觸
+    new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("清除縮圖與分析快取？")
+     .setMessage("目前的分組會清空，下次掃描要從頭分析，影片多時可能需要很久。\n你的照片和影片不受影響。"+(busy?"\n\n正在進行的掃描會停止。":""))
+     .setNegativeButton("取消",null).setPositiveButton("清除",(d,w)->{
+      selected.clear();result=null;clearThumbs();thumbCache.evictAll();status.setText("快取已清除，下次掃描會從頭分析。");render();
+     }).show()
+  );
   LinearLayout.LayoutParams cacheBtnLp = new LinearLayout.LayoutParams(-1, dp(42));
   cacheBtnLp.setMargins(0, dp(12), 0, 0);
   toolsCard.addView(cacheBtn, cacheBtnLp);

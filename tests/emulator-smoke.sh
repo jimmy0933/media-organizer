@@ -671,6 +671,32 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
       echo "PASS: background scan finishes and stops its service."
    fi
    no_crash
+
+   # ---- 清除快取要先確認：取消時結果還在，確定後才清除 ----
+   ask_clear() {
+      open_settings
+      for attempt in 1 2 3 4 5 6; do
+         dump_ui window_dump_clear.xml || true
+         if grep -q 'text="清除縮圖與分析快取"' window_dump_clear.xml; then break; fi
+         timeout 10s adb -s emulator-5554 shell input swipe 540 1600 540 900 400 || true
+         sleep 1
+      done
+      tap_text "清除縮圖與分析快取" window_dump_clear.xml
+      wait_text 'text="清除縮圖與分析快取？"' window_dump_clear.xml
+   }
+   ask_clear
+   tap_text "取消" window_dump_clear.xml
+   sleep 1
+   timeout 10s adb -s emulator-5554 shell input keyevent 4
+   wait_text '完成 ·' window_dump_page.xml
+   if grep -q '快取已清除' window_dump_page.xml; then echo "ERROR: cache cleared without confirmation."; exit 1; fi
+   ask_clear
+   tap_text "清除" window_dump_clear.xml
+   sleep 1
+   timeout 10s adb -s emulator-5554 shell input keyevent 4
+   wait_text '快取已清除' window_dump_page.xml
+   echo "PASS: clearing the cache asks first."
+   no_crash
 fi
 
 if [[ "$CRASH_FOUND" == "true" ]]; then
