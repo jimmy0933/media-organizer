@@ -121,6 +121,9 @@ final class Scanner {
   long analyzeStart=System.currentTimeMillis();long photoMs=0;int photos=0;
   FaceEngine engine=null;if(people)try{engine=new FaceEngine(context);}catch(Exception|LinkageError e){synchronized(result){result.faceError="人物模型無法啟動："+e.getClass().getSimpleName();}}
   List<Group> representatives=new ArrayList<>();
+  // 整組都是完全相同的檔案已經列在「重複」，不再列一次
+  Map<Item,Group> duplicate=new HashMap<>();for(Group g:hashes.values())if(g.items.size()>1)for(Item it:g.items)duplicate.put(it,g);
+  Set<Group> listed=new HashSet<>();
   List<Similarity.Signature> repSignatures=new ArrayList<>();
   List<Group> candidatePeople=new ArrayList<>();
   // 照片快、影片慢：先把照片全部分析完，照片的結果不必等影片
@@ -153,7 +156,8 @@ final class Scanner {
        representatives.add(found);repSignatures.add(item.signatures[0]);
       }
       found.addItem(item);
-      synchronized(result){if(found.items.size()==2&&found.items.get(1)==item)result.similar.add(found);}
+      Item first=found.items.get(0);
+      if(first!=item&&(duplicate.get(item)==null||duplicate.get(item)!=duplicate.get(first))&&listed.add(found))synchronized(result){result.similar.add(found);}
      }
      if(people){
       boolean hasFaceErr;synchronized(result){hasFaceErr=!result.faceError.isEmpty();}

@@ -566,6 +566,56 @@ if [[ "$CRASH_FOUND" != "true" ]]; then
    wait_text 'text="開始掃描"' window_dump_page.xml
    echo "PASS: settings remembered after relaunch."
 
+   # ---- 掃描後從外部刪掉要保留的那份：不可以再刪掉最後一份 ----
+   PHOTO_DIR=/storage/emulated/0/Pictures/mo_smoke
+   SIMILAR_BEFORE=$(grep "掃描完成" "$DIAG_DIR/strictness_api${API_LEVEL}.txt" | grep -oP '相似 \K\d+' | tail -1)
+   wait_gone() {
+      for attempt in 1 2 3 4 5 6 7 8 9 10; do
+         [ "$(media_rows images "$1")" -eq 0 ] && return 0
+         sleep 2
+      done
+      echo "ERROR: $1 is still listed after being deleted outside the app."; return 1
+   }
+   # $1 要留在分組裡被勾選的複本；其餘那份是先前就有的
+   tick_copy() {
+      timeout 10s adb -s emulator-5554 logcat -c || true
+      wait_text 'text="開始掃描"' window_dump_page.xml
+      tap_text "開始掃描" window_dump_page.xml
+      wait_log "掃描完成" "$1" 60
+      grep "掃描完成" "$DIAG_DIR/$1_api${API_LEVEL}.txt"
+      grep "掃描完成" "$DIAG_DIR/$1_api${API_LEVEL}.txt" | grep -q "重複 1 相似 ${SIMILAR_BEFORE} " || { echo "ERROR: identical copies must be listed once, under duplicates only."; exit 1; }
+      sleep 2
+      dump_ui window_dump_page.xml
+      tap_text "重複" window_dump_page.xml
+      wait_text 'text="選取其餘項目"' window_dump_page.xml
+      tap_text "選取其餘項目" window_dump_page.xml
+      wait_text '已選 1 個' window_dump_page.xml
+   }
+   timeout 10s adb -s emulator-5554 shell cp "$PHOTO_DIR/mo_photo_00.png" "$PHOTO_DIR/mo_dup_a.png"
+   wait_media images mo_dup_a 1 "$PHOTO_DIR/mo_dup_a.png"
+   tick_copy dup_a
+   timeout 10s adb -s emulator-5554 shell rm "$PHOTO_DIR/mo_photo_00.png"
+   wait_gone mo_photo_00
+   dump_ui window_dump_page.xml
+   tap_text "刪除所選檔" window_dump_page.xml
+   wait_text '已取消勾選 1 個' window_dump_outdated.xml
+   cp window_dump_outdated.xml "$DIAG_DIR/window_dump_outdated_api${API_LEVEL}.xml"
+   if grep -qE 'text="(Allow|ALLOW)"' window_dump_outdated.xml; then echo "ERROR: deletion went ahead."; exit 1; fi
+   [ "$(media_rows images mo_dup_a)" -eq 1 ] || { echo "ERROR: last copy was deleted."; exit 1; }
+   echo "PASS: last copy is kept when the other one was deleted outside the app."
+
+   timeout 10s adb -s emulator-5554 shell cp "$PHOTO_DIR/mo_dup_a.png" "$PHOTO_DIR/mo_dup_b.png"
+   wait_media images mo_dup_b 1 "$PHOTO_DIR/mo_dup_b.png"
+   tick_copy dup_b
+   timeout 10s adb -s emulator-5554 shell input keyevent 3
+   timeout 10s adb -s emulator-5554 shell rm "$PHOTO_DIR/mo_dup_a.png"
+   wait_gone mo_dup_a
+   timeout 30s adb -s emulator-5554 shell am start -W tw.mediaorganizer/.MainActivity
+   wait_text '已取消勾選 1 個' window_dump_outdated.xml
+   if grep -q 'text="刪除所選檔"' window_dump_outdated.xml; then echo "ERROR: last copy is still ticked."; exit 1; fi
+   echo "PASS: returning to the app refreshes outdated groups."
+   no_crash
+
    # 背景掃描：影片複製成很多份，讓掃描夠久
    COPIES=60
    timeout 120s adb -s emulator-5554 shell "for i in \$(seq 1 $COPIES); do cp $MO_DIR/mo_d_compilation.mp4 $MO_DIR/bg_copy_\$i.mp4; done"

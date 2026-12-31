@@ -277,6 +277,7 @@ public class MainActivity extends AppCompatActivity implements ScanService.ScanL
     }else if(status.getText().toString().contentEquals(waiting))status.setText(hint);
     updateSelection();render();
     if(!awaiting&&!working)resumeOperation();
+    checkOutdated();
    });
   }).start();
  }
@@ -951,7 +952,66 @@ public int getItemCount() { return data.size(); }
   String target=validateDestination(folderName,existing);if(target==null)return;ArrayList<Scanner.Item> snapshot=new ArrayList<>(selected);
   new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("確認移動 "+snapshot.size()+" 個檔案").setMessage("目的地："+target+"\n移動後會離開原資料夾；不刪除重複檔。相似與人物分組請先確認。\n同名檔會加上識別碼，不覆蓋既有檔案。\n這次成功的移動會取代上次復原紀錄。").setNegativeButton("取消",null).setPositiveButton("移動",(d,w)->{op().setDestination(target);op().setPending(new ArrayList<>());for(Scanner.Item item:snapshot)if(!target.equals(item.path)){MoveRecord r=new MoveRecord();r.uri=item.uri;r.oldPath=item.path;r.oldName=item.name;r.newPath=target;r.newName=item.name;r.item=item;op().getPending().add(r);}op().setUndoing(false);op().setDeleting(false);op().setOperationHasSuccess(false);op().setOperationMoved(0);op().setOperationFailed(0);op().state.operationId=UUID.randomUUID().toString();op().setFileBusy(true);updateSelection();requestWrite();}).show();
  }
+ private boolean checkingFiles,checkingDelete;private long checkedAt=-1;
+ private static final String OUTDATED="掃描後有 ";
+ /** 媒體庫目前每個檔案的 {大小, 修改時間}；查不到完整清單時為 null。 */
+ private Map<String,long[]> currentFiles(){
+  Map<String,long[]> now=new HashMap<>();
+  for(Uri base:new Uri[]{MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)})
+   try(android.database.Cursor c=getContentResolver().query(base,new String[]{"_id","_size","date_modified"},null,null,null)){
+    if(c==null)return null;
+    while(c.moveToNext())now.put(ContentUris.withAppendedId(base,c.getLong(0)).toString(),new long[]{c.getLong(1),c.getLong(2)});
+   }catch(Exception e){DiagLog.error("核對檔案",e);return null;}
+  return now;
+ }
+ /** 把掃描後被刪除或改過的檔案移出目前的分組，並確保不會勾到最後一份。 */
+ private KeepRules.Refreshed refreshResult(Map<String,long[]> now){
+  List<List<Scanner.Item>> groups=new ArrayList<>(),exact=new ArrayList<>();List<Scanner.Item[]> inside=new ArrayList<>();
+  for(List<Scanner.Group> list:Arrays.asList(result.exact,result.similar,result.partial))for(Scanner.Group g:list)groups.add(g.items);
+  for(Scanner.Group g:result.exact)exact.add(g.items);
+  for(Scanner.Group g:result.partial)inside.addAll(g.inside);
+  KeepRules.Refreshed r=KeepRules.refresh(result.all,groups,inside,exact,selected,now);
+  if(r.outdated>0){
+   DiagLog.log("核對檔案 · 掃描後變動 "+r.outdated+" 個 · 取消勾選 "+r.released+" 個");
+   String s=status.getText().toString();int old=s.indexOf(OUTDATED);if(old>=0)s=s.substring(0,old).trim();
+   status.setText((s.isEmpty()?"":s+"\n")+OUTDATED+r.outdated+" 個檔案被刪除或改過，已移出分組。"+(r.released>0?"為了不刪掉最後一份，已取消勾選 "+r.released+" 個，請確認後再刪。":""));
+   if(!busy)saveScanCache(result);
+   render();
+  }
+  return r;
+ }
+ /** 回到畫面時核對一次；媒體庫沒有變動就不查。只授權部分照片時看不到的檔案不代表已刪除，不核對。 */
+ private void checkOutdated(){
+  if(result==null||result.all.isEmpty()||busy||loading||awaiting||checkingFiles||op().fileBusy())return;
+  if(Build.VERSION.SDK_INT>=33?!(permission("android.permission.READ_MEDIA_IMAGES")&&permission("android.permission.READ_MEDIA_VIDEO")):!permission("android.permission.READ_EXTERNAL_STORAGE"))return;
+  final Scanner.Result shown=result;checkingFiles=true;
+  new Thread(()->{
+   long at=-1;try{at=MediaStore.getGeneration(this,MediaStore.VOLUME_EXTERNAL_PRIMARY);}catch(Exception e){DiagLog.error("核對檔案",e);}
+   final long version=at;final Map<String,long[]> now=at>=0&&at==checkedAt?null:currentFiles();
+   ui(()->{
+    checkingFiles=false;
+    if(now==null||result!=shown||busy||op().fileBusy())return;
+    checkedAt=version;refreshResult(now);
+   });
+  }).start();
+ }
+ protected void onResume(){super.onResume();checkOutdated();}
+ /** 刪除前先核對：打算保留的那份如果已經不在或改過，先停下來。 */
  private void confirmDelete(){
+  if(selected.isEmpty()||op().fileBusy()||checkingDelete)return;
+  checkingDelete=true;
+  new Thread(()->{
+   final Map<String,long[]> now=currentFiles();
+   ui(()->{
+    checkingDelete=false;
+    if(selected.isEmpty()||op().fileBusy())return;
+    if(now==null){status.setText("無法確認檔案目前的狀態，沒有刪除任何檔案。請稍後再試。");return;}
+    if(result!=null&&refreshResult(now).released>0){Toast.makeText(this,"有檔案在掃描後變動，已調整勾選，請確認後再刪。",Toast.LENGTH_LONG).show();return;}
+    confirmDeleteChecked();
+   });
+  }).start();
+ }
+ private void confirmDeleteChecked(){
   if(selected.isEmpty()||op().fileBusy())return;
   List<List<Scanner.Item>> groups=new ArrayList<>();
   if(result!=null)for(List<Scanner.Group> list:Arrays.asList(result.exact,result.similar,result.partial))for(Scanner.Group g:list)groups.add(g.items);
@@ -1184,7 +1244,7 @@ public int getItemCount() { return data.size(); }
              throw new java.io.IOException("檔案不存在");
         }
     }
-    if (alreadyMoved) { if(op().undoing())moves.remove(r.uri.toString()); moved++; successfulRecords.add(r); if(r.item!=null)r.item.removed=true; continue; }
+    if (alreadyMoved) { moved++; successfulRecords.add(r); if(r.item!=null)r.item.removed=true; continue; }
 
     String finalName=collision(r.uri,r.newPath,r.newName)?uniqueName(r.newName):r.newName;
     android.content.ContentValues values=new android.content.ContentValues();values.put(MediaStore.MediaColumns.RELATIVE_PATH,r.newPath);values.put(MediaStore.MediaColumns.DISPLAY_NAME,finalName);
@@ -1192,11 +1252,12 @@ public int getItemCount() { return data.size(); }
     if(!op().undoing())moves.append(new MoveJournal.Record(r.uri.toString(),r.oldPath,r.oldName,r.newPath,r.newName,String.valueOf(op().state.operationId)));
     int updated=getContentResolver().update(r.uri,values,null,null);if(updated!=1)throw new java.io.IOException("檔案更新失敗");moved++;
     if(!op().undoing()){if(!op().operationHasSuccess()){op().setOperationHasSuccess(true);}}
-    if(op().undoing()){moves.remove(r.uri.toString());}
     if(r.item!=null){r.item.removed=true;}
     successfulRecords.add(r);
    }catch(Exception e){failed++;DiagLog.error("移動檔案",e);}}
-   if(!op().undoing())try{moves.promote(this::locate);}catch(Exception e){DiagLog.error("復原紀錄",e);}
+   // 中途被中斷也沒關係：已移回的檔案不在當時移入的位置，不會再被復原一次
+   if(op().undoing())try{Set<String> back=new HashSet<>();for(MoveRecord r:successfulRecords)back.add(r.uri.toString());moves.remove(back);}catch(Exception e){DiagLog.error("復原紀錄",e);}
+   else try{moves.promote(this::locate);}catch(Exception e){DiagLog.error("復原紀錄",e);}
    final int m=moved,f=failed;return ()->{op().setOperationMoved(op().getOperationMoved() + m);op().setOperationFailed(op().getOperationFailed() + f);
     if(op().getPending()!=null)op().getPending().removeAll(batch);
     if(!op().undoing())for(MoveRecord r:successfulRecords)if(r.item!=null)selected.remove(r.item);

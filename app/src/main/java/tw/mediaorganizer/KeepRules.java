@@ -50,6 +50,12 @@ final class KeepRules {
   * @param inside {被包含的, 包含它的}；exact 是內容完全相同的群組，留下任何一份就算保住
   */
  static Set<Scanner.Item> lost(List<Scanner.Item[]> inside,List<List<Scanner.Item>> exact,Set<Scanner.Item> selected){
+  Set<Scanner.Item> safe=safe(inside,exact,selected),out=new LinkedHashSet<>();
+  for(Scanner.Item[] p:inside)if(goes(p[0],selected)&&goes(p[1],selected)&&!safe.contains(p[0]))out.add(p[0]);
+  return out;
+ }
+ /** 本身不會留下，但內容在其他留下的檔案裡找得到的。 */
+ private static Set<Scanner.Item> safe(List<Scanner.Item[]> inside,List<List<Scanner.Item>> exact,Set<Scanner.Item> selected){
   Set<Scanner.Item> safe=new HashSet<>();boolean more=true;
   while(more){
    more=false;
@@ -59,9 +65,32 @@ final class KeepRules {
     if(any)for(Scanner.Item i:g)if(!kept(i,safe,selected)){safe.add(i);more=true;}
    }
   }
-  Set<Scanner.Item> out=new LinkedHashSet<>();
-  for(Scanner.Item[] p:inside)if(goes(p[0],selected)&&goes(p[1],selected)&&!safe.contains(p[0]))out.add(p[0]);
-  return out;
+  return safe;
+ }
+ /** 核對結果：outdated 是被刪除或改過的檔案數，released 是因此取消勾選、但還在手機裡的檔案數。 */
+ static final class Refreshed{int outdated,released;}
+ /**
+  * 掃描後檔案可能在別的程式被刪除或編輯過：把它們移出分組；原本打算保留的那份不在了，就取消勾選剩下最好的一份。
+  * @param now 媒體庫目前的 {大小, 修改時間}，以網址查詢；不在裡面就是已經沒有了
+  */
+ static Refreshed refresh(List<Scanner.Item> all,List<List<Scanner.Item>> groups,List<Scanner.Item[]> inside,List<List<Scanner.Item>> exact,Set<Scanner.Item> selected,Map<String,long[]> now){
+  Refreshed r=new Refreshed();Set<Scanner.Item> outdated=new HashSet<>();
+  for(Scanner.Item i:all){
+   if(i.removed)continue;
+   long[] n=now.get(i.uri.toString());
+   if(n!=null&&n[0]==i.size&&n[1]==i.modified)continue;
+   i.removed=true;outdated.add(i);
+   if(selected.remove(i)&&n!=null)r.released++;
+  }
+  r.outdated=outdated.size();
+  if(outdated.isEmpty())return r;
+  for(List<Scanner.Item> g:groups){
+   if(Collections.disjoint(g,outdated))continue;
+   List<Scanner.Item> a=active(g);
+   if(!a.isEmpty()&&selected.containsAll(a)&&selected.remove(best(a,a.get(0).video?VIDEO:QUALITY)))r.released++;
+  }
+  for(Scanner.Item[] p:inside)if(outdated.contains(p[1])&&goes(p[0],selected)&&!safe(inside,exact,selected).contains(p[0])){selected.remove(p[0]);r.released++;}
+  return r;
  }
  private static boolean goes(Scanner.Item i,Set<Scanner.Item> selected){return !i.removed&&selected.contains(i);}
  private static boolean kept(Scanner.Item i,Set<Scanner.Item> safe,Set<Scanner.Item> selected){return safe.contains(i)||(!i.removed&&!selected.contains(i));}

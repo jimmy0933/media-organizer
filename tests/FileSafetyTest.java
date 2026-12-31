@@ -63,6 +63,31 @@ public class FileSafetyTest {
   film.removed=true;in.remove(1);
   check(KeepRules.lost(in,nodup,set(clip)).isEmpty(),"no warning for a container deleted earlier");
 
+  // 掃描後在別的程式刪除或編輯過
+  Scanner.Item x=item(4000,3000,9,1),y=item(4000,3000,9,5),z=item(4000,3000,9,7);int id=0;
+  for(Scanner.Item q:Arrays.asList(x,y,z))q.uri=android.net.Uri.parse("content://p/"+id++);
+  List<List<Scanner.Item>> pair=Arrays.asList(Arrays.asList(x,y)),trio=Arrays.asList(Arrays.asList(x,y,z));List<Scanner.Item[]> none2=new ArrayList<>();
+  Map<String,long[]> library=new HashMap<>();for(Scanner.Item q:Arrays.asList(x,y,z))library.put(q.uri.toString(),new long[]{q.size,q.modified});
+  sel=set();KeepRules.selectOthers(pair.get(0),sel);check(sel.equals(set(y)),"later copy ticked");
+  KeepRules.Refreshed rf=KeepRules.refresh(Arrays.asList(x,y,z),pair,none2,pair,sel,library);
+  check(rf.outdated==0&&rf.released==0&&sel.equals(set(y)),"nothing changed, ticks untouched");
+  library.remove(x.uri.toString());rf=KeepRules.refresh(Arrays.asList(x,y,z),pair,none2,pair,sel,library);
+  check(rf.outdated==1&&rf.released==1&&sel.isEmpty()&&x.removed,"kept copy deleted elsewhere: last copy is unticked");
+  x.removed=false;sel=set(y,z);rf=KeepRules.refresh(Arrays.asList(x,y,z),trio,none2,trio,sel,library);
+  check(rf.released==1&&sel.equals(set(z)),"best remaining copy becomes the kept one");
+  x.removed=false;sel=set(y);rf=KeepRules.refresh(Arrays.asList(x,y,z),trio,none2,trio,sel,library);
+  check(rf.outdated==1&&rf.released==0&&sel.equals(set(y)),"another copy is still kept: ticks untouched");
+  x.removed=false;library.put(x.uri.toString(),new long[]{8,99});sel=set(y);rf=KeepRules.refresh(Arrays.asList(x,y,z),pair,none2,pair,sel,library);
+  check(rf.released==1&&sel.isEmpty(),"kept copy edited elsewhere: original is unticked");
+  x.removed=false;sel=set(x);rf=KeepRules.refresh(Arrays.asList(x,y,z),pair,none2,pair,sel,library);
+  check(rf.released==1&&sel.isEmpty(),"ticked file edited elsewhere is unticked");
+  library.remove(x.uri.toString());x.removed=false;sel=set(x);rf=KeepRules.refresh(Arrays.asList(x,y,z),pair,none2,pair,sel,library);
+  check(rf.outdated==1&&rf.released==0&&sel.isEmpty(),"ticked file already deleted elsewhere is just dropped");
+  // 短片 y 在長片 x 裡，長片在別處刪掉；同組還有別的影片沒勾
+  x.removed=false;for(Scanner.Item q:Arrays.asList(x,y,z))q.video=true;List<Scanner.Item[]> holds=new ArrayList<>();holds.add(new Scanner.Item[]{y,x});
+  sel=set(y);rf=KeepRules.refresh(Arrays.asList(x,y,z),trio,holds,nodup,sel,library);
+  check(rf.released==1&&sel.isEmpty(),"clip is unticked when its container was deleted elsewhere");
+
   check(!KeepRules.sharpEnough(item(640,360,1,1),item(426,240,1,1)),"360p clip is not replaced by a 240p video");
   check(KeepRules.sharpEnough(item(360,640,1,1),item(1920,1080,1,1))&&KeepRules.sharpEnough(item(640,360,1,1),item(640,352,1,1)),"sharper or similar video can replace a clip");
   check(KeepRules.sharpEnough(item(0,0,1,1),item(426,240,1,1)),"unknown resolution does not block");
@@ -82,7 +107,7 @@ public class FileSafetyTest {
   j.promote(loc);check(j.undoable(loc).size()==1,"promoting twice does not duplicate");
   disk.put("a",new String[]{"Elsewhere/","a.jpg"});
   check(j.undoable(loc).isEmpty(),"file moved elsewhere afterwards is left alone");
-  disk.put("a",new String[]{"W/","a.jpg"});j.remove("a");
+  disk.put("a",new String[]{"W/","a.jpg"});j.remove(Arrays.asList("a"));
   check(j.undoable(loc).isEmpty()&&!j.mixed(),"undone file leaves the journal");
 
   // 1.8.0 以前：多次移動混在一起、沒有識別碼

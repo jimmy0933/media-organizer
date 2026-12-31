@@ -60,9 +60,10 @@ final class MoveJournal {
  }
  /** 舊版留下、分不出屬於哪一次移動的紀錄。 */
  synchronized boolean mixed()throws IOException{List<Record> a=read(journal);return a.size()>1&&a.get(0).op.isEmpty();}
- synchronized void remove(String uri)throws IOException{
+ /** 已移回原處的檔案不再需要紀錄。每寫一次都是整份重寫，所以整批一起移除。 */
+ synchronized void remove(Collection<String> uris)throws IOException{
   List<Record> a=read(journal);boolean hit=false;
-  for(Iterator<Record> i=a.iterator();i.hasNext();)if(i.next().uri.equals(uri)){i.remove();hit=true;}
+  for(Iterator<Record> i=a.iterator();i.hasNext();)if(uris.contains(i.next().uri)){i.remove();hit=true;}
   if(hit)write(journal,a);
  }
 
